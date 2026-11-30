@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="id.sela.player" android:versionCode="2" android:versionName="1.1">
+    package="id.sela.player" android:versionCode="4" android:versionName="1.2.1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <uses-permission android:name="android.permission.INTERNET"/>
-    <application android:label="Waternime" android:icon="@drawable/waternime"
+    <application android:label="ListPlayer" android:icon="@drawable/listplayer"
         android:allowBackup="false" android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true"

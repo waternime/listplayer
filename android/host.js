@@ -12,7 +12,7 @@
     else request.resolve(result);
   };
 
-  function requestFolder(method, ...args) {
+  function requestNative(method, ...args) {
     return new Promise((resolve, reject) => {
       const id = nextId++;
       pending.set(id, { resolve, reject });
@@ -26,11 +26,19 @@
   }
 
   window.listPlayerHost = Object.freeze({
-    pickFolder: (activate = true) => requestFolder('pickFolder', Boolean(activate)),
-    restoreFolder: () => requestFolder('restoreFolder'),
-    listFolders: () => requestFolder('listFolders'),
-    openFolder: folderId => requestFolder('openFolder', folderId),
-    getState: async () => JSON.parse(AndroidBridge.getState()),
+    pickFolder: (activate = true) => requestNative('pickFolder', Boolean(activate)),
+    restoreFolder: () => requestNative('restoreFolder'),
+    listFolders: () => requestNative('listFolders'),
+    openFolder: folderId => requestNative('openFolder', folderId),
+    getLyricsInfo: async () => ({ location: 'Penyimpanan pribadi ListPlayer / Lirik / lirik.json', canReveal: false }),
+    exportLyrics: lyrics => requestNative('exportLyrics', JSON.stringify(lyrics)),
+    importLyrics: () => requestNative('importLyrics'),
+    resolveLyricsTracks: ids => requestNative('resolveLyricsTracks', JSON.stringify(ids)),
+    getState: async () => {
+      const raw = AndroidBridge.getState();
+      if (!raw) throw new Error('Pengaturan atau file lirik tidak dapat dibaca.');
+      return JSON.parse(raw);
+    },
     saveState: async state => {
       if (!AndroidBridge.saveState(JSON.stringify(state))) {
         throw new Error('Pengaturan belum tersimpan. Periksa ruang kosong di perangkat.');

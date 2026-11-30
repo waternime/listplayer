@@ -8,6 +8,7 @@ node_modules/
 *.idsig
 
 # Konfigurasi perangkat dan kunci penandatanganan pribadi
+/Data/
 local.properties
 .env
 .env.*

@@ -78,9 +78,11 @@ final class MediaLibrary {
                     long size = rows.isNull(3) ? -1 : rows.getLong(3);
                     if (size < 0) size = descriptorSize(uri);
                     folder.entries.put(trackId, new LocalServer.Entry(mime, size, () -> openDocument(uri)));
-                    tracks.add(new JSONObject().put("id", trackId).put("name", name)
+                    JSONObject track = new JSONObject().put("id", trackId).put("name", name)
                             .put("relativePath", path).put("type", mime.startsWith("video/") ? "video" : "audio")
-                            .put("url", base + "media/" + trackId));
+                            .put("url", base + "media/" + trackId);
+                    if (size >= 0) track.put("size", size);
+                    tracks.add(track);
                 }
             } catch (SecurityException access) {
                 if (directory[0].equals(rootId)) throw access;
@@ -96,6 +98,43 @@ final class MediaLibrary {
             return descriptor == null ? -1 : descriptor.getLength();
         } catch (IOException | SecurityException unavailable) {
             return -1;
+        }
+    }
+
+    static void addLyricMatches(Folder folder, Set<String> requested, JSONArray matches) throws JSONException {
+        JSONArray tracks = folder.info.getJSONArray("tracks");
+        for (int i = 0; i < tracks.length() && !requested.isEmpty(); i++) {
+            JSONObject track = tracks.getJSONObject(i);
+            String id = track.getString("id");
+            if (!requested.remove(id)) continue;
+            JSONObject match = new JSONObject().put("id", id).put("name", track.getString("name"))
+                    .put("size", track.opt("size"));
+            try (InputStream input = folder.entries.get(id).opener.open()) {
+                match.put("sample", sample(input));
+            } catch (IOException | SecurityException inaccessible) {
+                // SAF access can disappear after a folder is scanned. The old lyric ID is still valid.
+            }
+            matches.put(match);
+        }
+    }
+
+    static String sample(InputStream input) throws IOException {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[8192];
+            for (int remain = 65536; remain > 0;) {
+                int count = input.read(buffer, 0, Math.min(remain, buffer.length));
+                if (count <= 0) break;
+                digest.update(buffer, 0, count);
+                remain -= count;
+            }
+            StringBuilder hex = new StringBuilder(64);
+            for (byte value : digest.digest()) {
+                hex.append(Character.forDigit((value & 0xff) >>> 4, 16)).append(Character.forDigit(value & 15, 16));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
         }
     }
 

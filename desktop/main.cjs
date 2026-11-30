@@ -1,19 +1,23 @@
-const { app, BrowserWindow, dialog, ipcMain, net, protocol, session } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { scan, serveMedia, isWithin, describeFolder } = require('./library.cjs');
+const { scan, serveMedia, isWithin, describeFolder, resolveLyricsTracks } = require('./library.cjs');
+const { LyricsStore, validateMap, readLyrics, writeLyrics } = require('./lyrics.cjs');
+const { portablePaths, initializePortableData, writeJson } = require('./portable-data.cjs');
 
-app.setName('Waternime');
-// Reuse Sela's profile, including Chromium's single-instance lock.
+app.setName('ListPlayer');
+// Keep the runtime profile and single-instance lock compatible with Sela.
+// Personal settings, the catalog and lyrics live beside the portable app.
 const userData = app.commandLine.getSwitchValue('user-data-dir') || path.join(app.getPath('appData'), 'Sela');
 fs.mkdirSync(userData, { recursive: true });
 app.setPath('userData', path.resolve(userData));
 app.setAppUserModelId('id.sela.player');
 const page = 'sela://player/index.html';
 const webRoot = path.join(__dirname, app.isPackaged ? 'web' : '../web');
-const preferencesFile = path.join(app.getPath('userData'), 'player.json');
-const catalogFile = path.join(app.getPath('userData'), 'folder-catalog.json');
+const appDirectory = app.isPackaged ? path.dirname(process.execPath) : path.resolve(__dirname, '..');
+const data = portablePaths(path.join(appDirectory, 'Data'));
+let migrationWarning = '';
 const policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'none'";
 let window;
 let activeLibrary;
@@ -28,42 +32,36 @@ protocol.registerSchemesAsPrivileged([{
 function readLegacyCatalog() {
   // Sela rewrites player.json using only "folder" and "state" when it exits.
   try {
-    const paths = JSON.parse(fs.readFileSync(catalogFile, 'utf8'));
+    const paths = JSON.parse(fs.readFileSync(data.catalog, 'utf8'));
     return Array.isArray(paths) ? paths : [];
   } catch (error) {
-    if (error.code !== 'ENOENT') console.error('Tidak bisa membaca koleksi Waternime.', error.message);
+    if (error.code !== 'ENOENT') console.error('Tidak bisa membaca koleksi ListPlayer.', error.message);
     return [];
   }
 }
 
 function loadPreferences() {
   try {
-    const data = JSON.parse(fs.readFileSync(preferencesFile, 'utf8'));
-    const folder = typeof data.folder === 'string' ? data.folder : null;
-    const hasCatalog = Array.isArray(data.folders);
-    const savedPaths = hasCatalog ? data.folders : readLegacyCatalog();
+    const saved = JSON.parse(fs.readFileSync(data.preferences, 'utf8'));
+    const folder = typeof saved.folder === 'string' ? saved.folder : null;
+    const hasCatalog = Array.isArray(saved.folders);
+    const savedPaths = hasCatalog ? saved.folders : readLegacyCatalog();
     const folders = [...new Set(savedPaths.filter(item => typeof item === 'string'))];
     const addActive = folder && !folders.includes(folder);
     if (addActive) folders.push(folder);
     preferences = {
-      ...data, folder, folders,
-      state: data.state && typeof data.state === 'object' && !Array.isArray(data.state) ? data.state : {},
+      ...saved, folder, folders,
+      state: saved.state && typeof saved.state === 'object' && !Array.isArray(saved.state) ? saved.state : {},
     };
     if (addActive || (!hasCatalog && folders.length)) store(preferences, true);
   } catch (error) {
-    if (error.code !== 'ENOENT') console.error('Tidak bisa membaca pengaturan Waternime.', error.message);
+    throw new Error('Pengaturan pemutar tidak dapat dibaca. ' + error.message);
   }
 }
 
-function writeJson(file, value) {
-  const temp = file + '.tmp';
-  fs.writeFileSync(temp, JSON.stringify(value), { encoding: 'utf8', flush: true });
-  fs.renameSync(temp, file);
-}
-
 function store(next, catalogChanged = false) {
-  if (catalogChanged) writeJson(catalogFile, next.folders);
-  writeJson(preferencesFile, next);
+  if (catalogChanged) writeJson(data.catalog, next.folders);
+  writeJson(data.preferences, next);
   preferences = next;
 }
 
@@ -114,6 +112,8 @@ async function loadFolder(root, activate) {
 }
 
 function registerChannels() {
+  const lyrics = new LyricsStore(data.lyrics);
+  const jsonFilter = [{ name: 'Lirik ListPlayer', extensions: ['json'] }];
   trustedHandler('folder:list', () => queueFolder(() => preferences.folders.map(root => ({
     ...describeFolder(root), location: root,
   }))));
@@ -139,18 +139,72 @@ function registerChannels() {
       throw new Error('Folder terakhir tidak dapat dibaca. Sambungkan kembali penyimpanannya atau pilih folder lain.');
     }
   }));
-  trustedHandler('state:read', () => preferences.state);
+  trustedHandler('lyrics:info', () => ({ location: lyrics.file, canReveal: true, warning: lyrics.warning || migrationWarning }));
+  trustedHandler('lyrics:reveal', async () => {
+    const folder = path.dirname(lyrics.file);
+    fs.mkdirSync(folder, { recursive: true });
+    const error = await shell.openPath(folder);
+    if (error) throw new Error('Folder lirik gagal dibuka. ' + error);
+  });
+  trustedHandler('lyrics:export', async value => {
+    validateMap(value);
+    const result = await dialog.showSaveDialog(window, {
+      title: 'Ekspor lirik', defaultPath: path.join(data.directory, 'ListPlayer-lirik.json'), filters: jsonFilter,
+    });
+    if (result.canceled || !result.filePath) return false;
+    writeLyrics(result.filePath, lyrics.forExport(value));
+    return true;
+  });
+  trustedHandler('lyrics:import', async () => {
+    const result = await dialog.showOpenDialog(window, {
+      title: 'Impor lirik', properties: ['openFile'], filters: jsonFilter,
+    });
+    if (result.canceled || !result.filePaths.length) return null;
+    return readLyrics(result.filePaths[0]);
+  });
+  trustedHandler('lyrics:tracks', ids => {
+    if (!Array.isArray(ids)) throw new Error('Daftar lagu tidak valid.');
+    return resolveLyricsTracks(ids, preferences.folders, activeLibrary);
+  });
+  trustedHandler('state:read', () => {
+    const { lyrics: legacy, ...other } = preferences.state;
+    const effective = lyrics.load(legacy);
+    if (Object.hasOwn(preferences.state, 'lyrics') && !lyrics.warning) {
+      try {
+        store({ ...preferences, state: other });
+      } catch (error) {
+        // The portable copy is durable. Retain the legacy copy if the profile
+        // cannot be updated and retry cleanup on the next successful checkpoint.
+        console.error('Pengaturan lama belum dapat diperbarui.', error.message);
+      }
+    }
+    return { ...other, lyrics: effective };
+  });
   trustedHandler('state:save', (state) => {
     if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('Pengaturan tidak valid.');
-    store({ ...preferences, state });
+    const { lyrics: incoming, ...other } = state;
+    const legacy = preferences.state.lyrics;
+    let pendingLegacy = legacy;
+    let lyricError;
+    if (incoming !== undefined) {
+      try {
+        if (lyrics.save(incoming, legacy)) pendingLegacy = undefined;
+      } catch (error) {
+        lyrics.warning = error.message;
+        lyricError = error;
+      }
+    }
+    if (pendingLegacy !== undefined) other.lyrics = pendingLegacy;
+    store({ ...preferences, state: other });
+    if (lyricError) throw lyricError;
   });
 }
 
 function openPlayer() {
   window = new BrowserWindow({
-    title: 'Waternime', width: 1380, height: 860, minWidth: 420, minHeight: 520,
+    title: 'ListPlayer', width: 1380, height: 860, minWidth: 420, minHeight: 520,
     show: false, backgroundColor: '#101113', autoHideMenuBar: true,
-    icon: path.join(__dirname, 'waternime.ico'),
+    icon: path.join(__dirname, 'listplayer.ico'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       sandbox: true, contextIsolation: true, nodeIntegration: false,
@@ -184,9 +238,37 @@ function openPlayer() {
   window.loadURL(page);
 }
 
+const instanceFile = path.join(app.getPath('userData'), 'waternime-instance.json');
+function sameVersionIsRunning() {
+  try {
+    const owner = JSON.parse(fs.readFileSync(instanceFile, 'utf8'));
+    if (owner.version !== app.getVersion() || !Number.isInteger(owner.pid) || owner.pid < 1) return false;
+    process.kill(owner.pid, 0); // Existence check only.
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 if (!app.requestSingleInstanceLock()) {
-  app.quit();
+  if (sameVersionIsRunning()) {
+    app.quit();
+  } else {
+    app.whenReady().then(() => dialog.showMessageBox({
+      type: 'info', title: 'ListPlayer ' + app.getVersion(), buttons: ['Mengerti'],
+      message: 'Pemutar versi lain masih terbuka.',
+      detail: 'Tutup pemutar yang masih terbuka, lalu buka kembali ListPlayer ' + app.getVersion() + '.',
+    })).finally(() => app.quit());
+  }
 } else {
+  try {
+    writeJson(instanceFile, { version: app.getVersion(), pid: process.pid });
+  } catch (error) {
+    console.error('Versi pemutar yang aktif belum dapat dicatat.', error.message);
+  }
+  app.once('will-quit', () => {
+    try { fs.rmSync(instanceFile, { force: true }); } catch { /* A stale PID is ignored on the next launch. */ }
+  });
   app.on('second-instance', () => {
     if (window) {
       if (window.isMinimized()) window.restore();
@@ -194,7 +276,18 @@ if (!app.requestSingleInstanceLock()) {
     }
   });
   app.whenReady().then(() => {
-    loadPreferences();
+    try {
+      migrationWarning = initializePortableData(data, app.getPath('userData'),
+        () => path.join(app.getPath('documents'), 'Waternime', 'Lirik', 'lirik.json'));
+      loadPreferences();
+    } catch (error) {
+      dialog.showErrorBox('Folder data ListPlayer belum dapat dibuka',
+        'Lokasi penyimpanan: ' + data.directory + '\n\n' +
+        'Buka ListPlayer dari folder yang bisa kamu tulisi. Jika punya cadangan, periksa berkas Data sebelum menggantinya.\n\n' +
+        error.message);
+      app.quit();
+      return;
+    }
     protocol.handle('sela', handleRequest);
     session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => {
       callback(permission === 'fullscreen' && contents === window?.webContents && contents.getURL() === page);

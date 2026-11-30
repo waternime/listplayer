@@ -3,6 +3,7 @@
 
   const byId = id => document.getElementById(id);
   const host = window.listPlayerHost;
+  const lyricStore = window.WaternimeLyrics;
   const media = byId('media');
   const pickerButtons = document.querySelectorAll('[data-action="folder"]');
   const stage = byId('stage');
@@ -23,6 +24,8 @@
   let ready = false;
   let picking = false;
   let editingId = null;
+  let migratingLyrics = null;
+  let transferringLyrics = false;
   let statusTimeout;
   let controlsTimeout;
   let touchingControl = false;
@@ -223,11 +226,12 @@
     byId('active-folder-name').textContent = folder?.name || 'Urutan putar';
     byId('queue-empty').hidden = tracks.length > 0;
     renderCollection();
+    window.WaternimeThumbnails?.refresh(byId('queue-list'), tracks);
   }
 
   function renderLyrics() {
     const track = current();
-    const text = track && state.lyrics[track.id] || '';
+    const text = lyricStore.find(state.lyrics, track);
     byId('lyrics-editor').hidden = !editingId;
     byId('lyrics-text').hidden = Boolean(editingId) || !text;
     byId('lyrics-text').textContent = text;
@@ -245,6 +249,9 @@
   function renderCurrent() {
     const track = current();
     const model = track && details(track);
+    byId('now-heading').hidden = !track;
+    byId('now-title').textContent = model?.title || '';
+    byId('now-title').title = track?.name || '';
     const isVideo = track?.type === 'video';
     media.hidden = !isVideo;
     byId('stage-cover').hidden = Boolean(isVideo);
@@ -286,6 +293,13 @@
     fitControlsToPicture();
     revealControls();
     renderLyrics();
+    if (track && Object.keys(state.lyrics).length) {
+      lyricStore.identify(track).then(() => {
+        if (current() !== track) return;
+        if (lyricStore.promote(state.lyrics, [track])) checkpoint();
+        renderLyrics();
+      });
+    }
   }
 
   function leaveEditor() {
@@ -327,7 +341,7 @@
     rememberPosition();
     restoreUnavailable = false;
     folder = result;
-    tracks = result.tracks.slice().sort((a, b) => {
+    tracks = result.tracks.map(track => ({ ...track })).sort((a, b) => {
       if (a.type !== b.type) return a.type === 'video' ? -1 : 1;
       return collator.compare(a.relativePath || a.name, b.relativePath || b.name);
     });
@@ -368,6 +382,7 @@
       }
       catalog = await host.listFolders();
       renderCollection();
+      migrateLyrics().catch(() => {});
       if (!activate) notify(existing ? 'Folder ini sudah ada di Koleksi.' : 'Folder ditambahkan ke Koleksi.');
     } catch (error) {
       if (error.name !== 'AbortError') notify('Folder belum bisa dibuka. Periksa akses folder dan sambungkan penyimpanannya.');
@@ -494,10 +509,13 @@
     checkpoint();
   });
 
-  byId('lyrics-edit').addEventListener('click', () => {
-    if (!current()) return;
-    editingId = current().id;
-    byId('lyrics-input').value = drafts.get(editingId) ?? state.lyrics[editingId] ?? '';
+  byId('lyrics-edit').addEventListener('click', async () => {
+    const track = current();
+    if (!track) return;
+    await lyricStore.identify(track);
+    if (current() !== track) return;
+    editingId = track.id;
+    byId('lyrics-input').value = drafts.get(editingId) ?? lyricStore.find(state.lyrics, track);
     renderLyrics(); byId('lyrics-input').focus();
   });
   byId('lyrics-cancel').addEventListener('click', () => {
@@ -507,8 +525,11 @@
     if (!editingId) return;
     const id = editingId;
     const value = byId('lyrics-input').value.trim();
-    if (value) state.lyrics[id] = value;
-    else delete state.lyrics[id];
+    const track = current();
+    if (track?.id !== id) return;
+    await lyricStore.identify(track);
+    if (editingId !== id || current() !== track) return;
+    lyricStore.set(state.lyrics, track, value);
     try { await save(); } catch { return; }
     drafts.delete(id);
     if (editingId === id) {
@@ -516,6 +537,67 @@
     }
     notify(value ? 'Lirik tersimpan di perangkat ini.' : 'Lirik dihapus.');
   });
+
+  function migrateLyrics() {
+    if (migratingLyrics) return migratingLyrics;
+    const oldIds = Object.keys(state.lyrics).filter(id => !id.startsWith(lyricStore.prefix));
+    if (!oldIds.length || !host.resolveLyricsTracks) return Promise.resolve();
+    migratingLyrics = host.resolveLyricsTracks(oldIds).then(async entries => {
+      if (lyricStore.promote(state.lyrics, entries)) {
+        renderLyrics();
+        await save();
+      }
+    }).finally(() => { migratingLyrics = null; });
+    return migratingLyrics;
+  }
+
+  async function setupLyricsTools() {
+    try {
+      const info = await host.getLyricsInfo();
+      byId('lyrics-location').textContent = info.location;
+      byId('lyrics-open-folder').hidden = !info.canReveal;
+      if (info.warning) notify(info.warning);
+    } catch { byId('lyrics-location').textContent = 'Lokasi penyimpanan belum tersedia.'; }
+  }
+  byId('lyrics-open-folder').addEventListener('click', async () => {
+    try { await host.openLyricsFolder(); }
+    catch { notify('Folder lirik belum bisa dibuka.'); }
+  });
+
+  async function transferLyrics(importing) {
+    if (!ready || transferringLyrics) return;
+    transferringLyrics = true;
+    byId('lyrics-export').disabled = true;
+    byId('lyrics-import').disabled = true;
+    try {
+      // Preserve lyrics for disconnected media even if some old IDs cannot
+      // be resolved. Every export contains the full local collection.
+      await migrateLyrics().catch(() => {});
+      if (importing) {
+        const incoming = await host.importLyrics();
+        if (!incoming) return;
+        const result = lyricStore.merge(state.lyrics, incoming);
+        await save();
+        await migrateLyrics().catch(() => {});
+        const track = current();
+        if (track) await lyricStore.identify(track);
+        renderLyrics();
+        let message = result.added + ' lirik ditambahkan.';
+        if (result.conflicts) message += ' ' + result.conflicts + ' lirik lokal dipertahankan.';
+        else if (!result.added) message = 'Semua lirik dalam cadangan sudah ada di perangkat ini.';
+        notify(message);
+      } else {
+        if (await host.exportLyrics(JSON.parse(JSON.stringify(state.lyrics)))) notify('Cadangan lirik berhasil disimpan.');
+      }
+    } catch { notify(importing ? 'Impor gagal. Pilih berkas cadangan lirik ListPlayer yang valid.' : 'Cadangan belum tersimpan. Periksa lokasi penyimpanan.'); }
+    finally {
+      transferringLyrics = false;
+      byId('lyrics-export').disabled = false;
+      byId('lyrics-import').disabled = false;
+    }
+  }
+  byId('lyrics-export').addEventListener('click', () => transferLyrics(false));
+  byId('lyrics-import').addEventListener('click', () => transferLyrics(true));
 
   media.addEventListener('loadedmetadata', () => {
     if (!current() || media.currentSrc !== media.src) return;
@@ -581,7 +663,11 @@
       restoreUnavailable = catalog.length > 0;
       ready = true; renderLists(); renderCurrent(); updateVolume();
       notify('Folder terakhir belum bisa dibuka. Buka Koleksi untuk memilih folder.');
-    } finally { pickerDisabled(false); }
+    } finally {
+      pickerDisabled(false);
+      setupLyricsTools();
+      migrateLyrics().catch(() => {});
+    }
   }
   start();
 })();

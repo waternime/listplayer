@@ -2,6 +2,9 @@ param([switch]$KeepUnpacked, [switch]$SkipArchive)
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot
+$appVersion = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'package.json') -Raw | ConvertFrom-Json).version
+$bundleName = 'ListPlayer'
+$archiveName = 'ListPlayer-Windows-x64.zip'
 $version = '45.5.0'
 $digest = '20155c8b8aa5b1f575f3757bdf21490e0bac2f19a65a26ce9ba99bcf9f2c69bd'
 $runtimeName = "electron-v$version-win32-x64.zip"
@@ -31,31 +34,43 @@ Get-BuildTool $runtime $digest "https://github.com/electron/electron/releases/do
 Get-BuildTool $editor '3e7801db1a5edbec91b49a24a094aad776cb4515488ea5a4ca2289c400eade2a' 'https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe'
 
 $staging = Join-Path $cache ('stage-' + [guid]::NewGuid())
-$bundle = Join-Path $staging 'Waternime'
+$bundle = Join-Path $staging $bundleName
 $resources = Join-Path $bundle 'resources'
 $target = Join-Path $resources 'app'
 [void][IO.Directory]::CreateDirectory($bundle)
 try {
     tar.exe -xf $runtime -C $bundle
     if ($LASTEXITCODE -ne 0) { throw 'Failed to extract Electron.' }
-    Rename-Item -LiteralPath (Join-Path $bundle 'electron.exe') -NewName 'Waternime.exe'
-    & $editor (Join-Path $bundle 'Waternime.exe') --set-icon (Join-Path $PSScriptRoot 'waternime.ico') --set-version-string ProductName Waternime --set-version-string FileDescription 'Waternime - Pemutar lokal' --set-version-string OriginalFilename Waternime.exe --set-version-string InternalName Waternime --set-version-string CompanyName Waternime --set-product-version 1.1.0 --set-file-version 1.1.0
+    Rename-Item -LiteralPath (Join-Path $bundle 'electron.exe') -NewName 'ListPlayer.exe'
+    & $editor (Join-Path $bundle 'ListPlayer.exe') --set-icon (Join-Path $PSScriptRoot 'listplayer.ico') --set-version-string ProductName ListPlayer --set-version-string FileDescription 'ListPlayer - Pemutar lokal' --set-version-string OriginalFilename ListPlayer.exe --set-version-string InternalName ListPlayer --set-version-string CompanyName ListPlayer --set-product-version $appVersion --set-file-version $appVersion
     if ($LASTEXITCODE -ne 0) { throw 'Failed to set Windows application icon and metadata.' }
     Remove-Item -LiteralPath (Join-Path $resources 'default_app.asar')
     [void][IO.Directory]::CreateDirectory($target)
-    foreach ($file in @('main.cjs','library.cjs','preload.cjs','package.json','waternime.ico')) {
+    foreach ($notice in @('LICENSE','THIRD_PARTY_NOTICES.md')) {
+        Copy-Item -LiteralPath (Join-Path $project $notice) -Destination $target
+    }
+    foreach ($file in @('main.cjs','library.cjs','preload.cjs','lyrics.cjs','portable-data.cjs','package.json','listplayer.ico')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $target
     }
-    Copy-Item -LiteralPath $web -Destination (Join-Path $target 'web') -Recurse
+    # A fresh distribution contains only shipped player assets, never a personal library or Data folder.
+    $targetWeb = Join-Path $target 'web'
+    $targetAssets = Join-Path $targetWeb 'assets'
+    [void][IO.Directory]::CreateDirectory($targetAssets)
+    foreach ($file in @('index.html','styles.css','host.js','app.js','lyrics.js','thumbnails.js')) {
+        Copy-Item -LiteralPath (Join-Path $web $file) -Destination $targetWeb
+    }
+    foreach ($file in @('listplayer.webp','anime-cover.webp','cover.webp','sela.svg','dm-sans.ttf','DM-Sans-LICENSE.txt')) {
+        Copy-Item -LiteralPath (Join-Path (Join-Path $web 'assets') $file) -Destination $targetAssets
+    }
     if (!$SkipArchive) {
-        $archive = Join-Path $staging 'Waternime-Windows-x64.zip'
-        tar.exe -a -cf $archive -C $staging Waternime
+        $archive = Join-Path $staging $archiveName
+        tar.exe -a -cf $archive -C $staging $bundleName
         if ($LASTEXITCODE -ne 0) { throw 'Failed to create Windows archive.' }
-        $output = Join-Path $dist 'Waternime-Windows-x64.zip'
+        $output = Join-Path $dist $archiveName
         Move-Item -LiteralPath $archive -Destination $output -Force
         Write-Output $output
     }
-    if ($KeepUnpacked) { Write-Output (Join-Path $bundle 'Waternime.exe') }
+    if ($KeepUnpacked) { Write-Output (Join-Path $bundle 'ListPlayer.exe') }
 } finally {
     if (!$KeepUnpacked) {
         $resolved = (Resolve-Path -LiteralPath $staging).Path

@@ -11,6 +11,46 @@ if (!window.listPlayerHost) {
   };
 
   window.listPlayerHost = {
+    getLyricsInfo: async () => ({ location: 'Penyimpanan browser. Gunakan Ekspor untuk menyimpan salinan JSON.', canReveal: false }),
+    exportLyrics: async lyrics => {
+      const json = JSON.stringify({ format: 'waternime-lyrics', version: 1, lyrics }, null, 2);
+      const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'ListPlayer-lirik.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      return true;
+    },
+    importLyrics: () => new Promise((resolve, reject) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.json,application/json';
+      input.oncancel = () => resolve(null);
+      input.onchange = async () => {
+        if (!input.files.length) return resolve(null);
+        try {
+          const data = JSON.parse((await input.files[0].text()).replace(/^\uFEFF/, ''));
+          if (data.format !== 'waternime-lyrics' || data.version !== 1 || !data.lyrics ||
+              typeof data.lyrics !== 'object' || Array.isArray(data.lyrics) ||
+              !Object.values(data.lyrics).every(text => typeof text === 'string')) throw new Error('Berkas tidak valid');
+          resolve(data.lyrics);
+        } catch (error) { reject(error); }
+      };
+      input.click();
+    }),
+    resolveLyricsTracks: async ids => {
+      const pending = new Set(ids);
+      const found = [];
+      for (const folder of folders.values()) {
+        for (const track of folder.tracks) {
+          if (!pending.delete(track.id)) continue;
+          await window.WaternimeLyrics.identify(track);
+          found.push(track);
+        }
+      }
+      return found;
+    },
     listFolders: async () => Array.from(folders.values(), ({ id, name }) => ({ id, name })),
     restoreFolder: async () => folders.get(activeId) || null,
     openFolder: async id => {
@@ -37,7 +77,7 @@ if (!window.listPlayerHost) {
             const type = mediaType(file.name);
             if (!type) continue;
             const url = URL.createObjectURL(file);
-            tracks.push({ id: file.webkitRelativePath, name: file.name,
+            tracks.push({ id: file.webkitRelativePath, name: file.name, size: file.size,
               relativePath: file.webkitRelativePath.slice(name.length + 1), type, url });
           }
           const folder = { id: name, name, tracks };

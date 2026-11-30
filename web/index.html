@@ -4,10 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
   <meta name="theme-color" content="#10121d">
-  <title>Waternime</title>
-  <link rel="icon" href="assets/waternime.webp" type="image/webp">
+  <title>ListPlayer</title>
+  <link rel="icon" href="assets/listplayer.webp" type="image/webp">
   <link rel="stylesheet" href="styles.css">
   <script defer src="host.js"></script>
+  <script defer src="lyrics.js"></script>
+  <script defer src="thumbnails.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -18,6 +20,8 @@
       <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2.1 2.4H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
       <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="M3 16V6.5a2 2 0 0 1 2-2h4.3l2.2 2.4H18a2 2 0 0 1 2 2v1.3"/><path d="M4.2 19.2h13.5a2 2 0 0 0 1.9-1.4l2-6a1.2 1.2 0 0 0-1.2-1.6H7a2 2 0 0 0-1.9 1.4l-2 6a1.2 1.2 0 0 0 1.1 1.6Z"/></symbol>
       <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+      <symbol id="i-import" viewBox="0 0 24 24"><path d="M12 15V3m-4 4 4-4 4 4M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
       <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol>
       <symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="5.5" width="13" height="13" rx="2.5"/><path d="m15.5 10 5.7-3v10l-5.7-3"/></symbol>
       <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8.5 4H4v4.5M15.5 4H20v4.5M20 15.5V20h-4.5M4 15.5V20h4.5"/></symbol>
@@ -35,7 +39,7 @@
   </svg>
   <div class="app-shell">
     <header class="topbar">
-      <div class="wordmark"><img src="assets/waternime.webp" alt="" width="42" height="42"><span>Waternime</span></div>
+      <div class="wordmark">ListPlayer</div>
       <nav class="main-nav" aria-label="Navigasi utama">
         <button id="nav-player" aria-current="page"><svg class="icon"><use href="#i-player"/></svg>Pemutar</button>
         <button id="nav-library"><svg class="icon"><use href="#i-library"/></svg>Koleksi</button>
@@ -43,6 +47,8 @@
     </header>
     <main id="workspace" class="workspace">
       <section id="player-view" aria-label="Pemutar lokal">
+        <div class="watch-column">
+        <header id="now-heading" hidden><h1 id="now-title"></h1></header>
         <div id="stage" class="stage" aria-label="Video dan kontrol pemutaran">
           <img id="stage-cover" src="assets/anime-cover.webp" alt="">
           <video id="media" playsinline preload="metadata" aria-label="Media yang diputar" hidden></video>
@@ -69,6 +75,7 @@
             </div>
           </div>
         </div>
+        </div>
         <aside class="side-panel" aria-label="Antrean dan lirik">
           <div class="tabs" role="tablist" aria-label="Panel pemutar">
             <button id="tab-queue" role="tab" aria-selected="true" aria-controls="panel-queue"><svg class="icon"><use href="#i-queue"/></svg>Antrean</button>
@@ -94,6 +101,16 @@
         <header class="library-header"><div class="library-title"><h1 id="library-heading">Koleksi</h1><span id="library-count" class="count">0 folder</span></div><button class="primary-button" data-action="folder"><svg class="icon"><use href="#i-plus"/></svg>Tambah folder</button></header>
         <div id="collection-list" aria-label="Folder tersimpan"></div>
         <div id="library-empty" class="empty-panel"><span class="empty-symbol"><svg class="icon"><use href="#i-folder-open"/></svg></span><h3>Belum ada folder tersimpan</h3><p>Tambahkan folder berisi video atau musik ke koleksimu.</p></div>
+        <section class="lyrics-backup" aria-labelledby="backup-heading">
+          <h2 id="backup-heading">Cadangan lirik</h2>
+          <p>Ekspor salinan lirik untuk dipakai di perangkat lain. Saat diimpor, lirik baru ditambahkan dan lirik yang sudah ada tetap tersimpan.</p>
+          <div class="backup-path"><span>Lokasi penyimpanan</span><code id="lyrics-location">Memuat lokasi…</code></div>
+          <div class="backup-actions">
+            <button id="lyrics-export" class="secondary-button"><svg class="icon"><use href="#i-export"/></svg>Ekspor lirik</button>
+            <button id="lyrics-import" class="secondary-button"><svg class="icon"><use href="#i-import"/></svg>Impor lirik</button>
+            <button id="lyrics-open-folder" class="text-button" hidden><svg class="icon"><use href="#i-folder-open"/></svg>Buka folder lirik</button>
+          </div>
+        </section>
       </section>
     </main>
   </div>

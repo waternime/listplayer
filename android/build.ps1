@@ -42,12 +42,15 @@ $signDir = Join-Path $env:LOCALAPPDATA 'Sela\signing'
 $keystore = Join-Path $signDir 'sela.p12'
 $passwordFile = Join-Path $signDir 'keystore-password.txt'
 $dist = Join-Path $project 'dist'
-$apk = Join-Path $dist 'Waternime-Android.apk'
+$apk = Join-Path $dist 'ListPlayer-Android.apk'
 
 try {
     New-Item -ItemType Directory -Force "$build\assets", "$build\classes", "$build\dex", $dist, $signDir | Out-Null
     Copy-Item -Path "$project\web\*" -Destination "$build\assets" -Recurse
     Copy-Item -LiteralPath "$PSScriptRoot\host.js" -Destination "$build\assets\host.js" -Force
+    New-Item -ItemType Directory -Force "$build\assets\licenses" | Out-Null
+    Copy-Item -LiteralPath "$project\LICENSE" -Destination "$build\assets\licenses\LICENSE.txt"
+    Copy-Item -LiteralPath "$project\THIRD_PARTY_NOTICES.md" -Destination "$build\assets\licenses\THIRD_PARTY_NOTICES.md"
 
     Invoke-Checked "$BuildTools\aapt2.exe" @('compile','--no-crunch','--dir',"$PSScriptRoot\res",'-o',"$build\resources.zip")
     Invoke-Checked "$BuildTools\aapt2.exe" @('link','-o',"$build\unsigned.apk",'-I',$sdkJar,

@@ -7,4 +7,9 @@ contextBridge.exposeInMainWorld('listPlayerHost', {
   restoreFolder: () => ipcRenderer.invoke('folder:restore'),
   getState: () => ipcRenderer.invoke('state:read'),
   saveState: (state) => ipcRenderer.invoke('state:save', state),
+  getLyricsInfo: () => ipcRenderer.invoke('lyrics:info'),
+  openLyricsFolder: () => ipcRenderer.invoke('lyrics:reveal'),
+  exportLyrics: lyrics => ipcRenderer.invoke('lyrics:export', lyrics),
+  importLyrics: () => ipcRenderer.invoke('lyrics:import'),
+  resolveLyricsTracks: ids => ipcRenderer.invoke('lyrics:tracks', ids),
 });

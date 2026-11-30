@@ -48,10 +48,16 @@ async function scan(folder) {
       }
       const mime = mediaTypes[path.extname(child.name).toLowerCase()];
       if (!child.isFile() || !mime) continue;
+      let size;
+      try {
+        size = (await fs.stat(file)).size;
+      } catch {
+        continue; // A file can be removed or become inaccessible while scanning.
+      }
       const id = fingerprint(file);
       const relativePath = path.relative(root, file).split(path.sep).join('/');
       tracks.push({
-        id, name: child.name, relativePath,
+        id, name: child.name, relativePath, size,
         type: mime.startsWith('video/') ? 'video' : 'audio',
         url: 'sela://player/media/' + id,
       });
@@ -70,6 +76,45 @@ function byteRange(header, size) {
   const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
   if (start > end || start >= size || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return null;
   return { start, end };
+}
+
+async function resolveLyricsTracks(ids, folders, activeLibrary) {
+  const remaining = new Set(ids.filter(id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)));
+  const matches = [];
+  for (const root of folders) {
+    if (!remaining.size) break;
+    let library;
+    try {
+      library = activeLibrary?.root === root ? activeLibrary : await scan(root);
+    } catch {
+      continue;
+    }
+    for (const track of library.folder.tracks) {
+      if (!remaining.delete(track.id)) continue;
+      const info = { id: track.id, name: track.name, size: track.size };
+      let handle;
+      try {
+        const resolved = await fs.realpath(library.entries.get(track.id).file);
+        if (isWithin(root, resolved)) {
+          handle = await fs.open(resolved, 'r');
+          const buffer = Buffer.alloc(Math.min(track.size, 65536));
+          let offset = 0;
+          while (offset < buffer.length) {
+            const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+            if (!bytesRead) break;
+            offset += bytesRead;
+          }
+          info.sample = createHash('sha256').update(buffer.subarray(0, offset)).digest('hex');
+        }
+      } catch {
+        // The name and size still allow a match if the file becomes unavailable.
+      } finally {
+        if (handle) await handle.close();
+      }
+      matches.push(info);
+    }
+  }
+  return matches;
 }
 
 async function serveMedia(request, library, id) {
@@ -108,4 +153,4 @@ async function serveMedia(request, library, id) {
   }
 }
 
-module.exports = { scan, serveMedia, isWithin, describeFolder };
+module.exports = { scan, serveMedia, isWithin, describeFolder, resolveLyricsTracks };

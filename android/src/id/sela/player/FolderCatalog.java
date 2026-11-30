@@ -4,6 +4,8 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -27,6 +29,8 @@ final class FolderCatalog {
     void remember(String uri, String name) { folders.put(uri, name); }
 
     boolean contains(String uri) { return folders.containsKey(uri); }
+
+    List<String> addresses() { return new ArrayList<>(folders.keySet()); }
 
     String uriForId(String id) {
         for (String uri : folders.keySet()) {

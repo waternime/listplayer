@@ -19,35 +19,51 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final int PICK_FOLDER = 19;
+    private static final int EXPORT_LYRICS = 20;
+    private static final int IMPORT_LYRICS = 21;
     private static final int READ = Intent.FLAG_GRANT_READ_URI_PERMISSION;
     private final ExecutorService scans = Executors.newSingleThreadExecutor();
     private SharedPreferences preferences;
     private MediaLibrary library;
+    private LyricsStore lyrics;
     private volatile MediaLibrary.Folder active;
     private LocalServer local;
     private FrameLayout frame;
     private WebView web;
     private int picker = -1;
     private boolean activateSelection = true;
+    private File pendingExport;
     private View fullScreen;
     private WebChromeClient.CustomViewCallback fullScreenCallback;
     private volatile boolean closed;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        if (saved != null) activateSelection = saved.getBoolean("activateSelection", true);
+        if (saved != null) {
+            activateSelection = saved.getBoolean("activateSelection", true);
+            String name = saved.getString("exportFile");
+            if (name != null && name.matches("lirik-[a-zA-Z0-9-]+\\.json")) pendingExport = new File(getCacheDir(), name);
+        }
         preferences = getSharedPreferences("library", Context.MODE_PRIVATE);
         library = new MediaLibrary(getContentResolver());
+        lyrics = new LyricsStore(getFilesDir(), preferences);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         int background = Color.rgb(12, 14, 23);
         getWindow().setStatusBarColor(background);
@@ -55,7 +71,7 @@ public final class MainActivity extends Activity {
         try {
             local = new LocalServer(this::findEntry);
         } catch (IOException error) {
-            new AlertDialog.Builder(this).setMessage("Pemutar lokal gagal dibuka. Coba buka kembali Waternime.")
+            new AlertDialog.Builder(this).setMessage("Pemutar lokal gagal dibuka. Coba buka kembali ListPlayer.")
                     .setPositiveButton("Tutup", (dialog, which) -> finish()).show();
             return;
         }
@@ -134,14 +150,51 @@ public final class MainActivity extends Activity {
     }
 
     private final class Bridge {
-        @JavascriptInterface public String getState() { return preferences.getString("state", "{}"); }
+        @JavascriptInterface public String getState() {
+            try { return lyrics.getState(); }
+            catch (IOException | JSONException | RuntimeException unreadable) { return null; }
+        }
         @JavascriptInterface public boolean saveState(String state) {
+            try { return lyrics.saveState(state); }
+            catch (IOException | JSONException | RuntimeException invalid) { return false; }
+        }
+        @JavascriptInterface public void importLyrics(int request) { openLyricsPicker(request, null); }
+        @JavascriptInterface public void exportLyrics(int request, String raw) {
+            File snapshot = null;
             try {
-                new JSONObject(state);
-                return preferences.edit().putString("state", state).commit();
-            } catch (JSONException invalid) {
-                return false;
+                byte[] bytes = LyricsStore.document(new JSONObject(raw));
+                snapshot = File.createTempFile("lirik-", ".json", getCacheDir());
+                Files.write(snapshot.toPath(), bytes);
+                openLyricsPicker(request, snapshot);
+            } catch (IOException | JSONException | RuntimeException unavailable) {
+                if (snapshot != null) snapshot.delete();
+                reply(request, null, "Ekspor lirik tidak dapat disiapkan.");
             }
+        }
+        @JavascriptInterface public void resolveLyricsTracks(int request, String raw) {
+            if (closed) return;
+            scans.execute(() -> {
+                try {
+                    JSONArray ids = new JSONArray(raw), matches = new JSONArray();
+                    Set<String> requested = new HashSet<>();
+                    for (int i = 0; i < ids.length(); i++) requested.add(ids.getString(i));
+                    MediaLibrary.Folder current = active;
+                    if (current != null) MediaLibrary.addLyricMatches(current, requested, matches);
+                    for (String address : catalog().addresses()) {
+                        if (requested.isEmpty() || closed) break;
+                        if (current != null && current.info.getString("id").equals(MediaLibrary.key(address))) continue;
+                        try {
+                            MediaLibrary.Folder folder = library.scan(Uri.parse(address), local.base());
+                            MediaLibrary.addLyricMatches(folder, requested, matches);
+                        } catch (IOException | SecurityException unavailable) {
+                            // Detached storage remains in the catalog and its original lyrics remain in the backup.
+                        }
+                    }
+                    reply(request, matches, null);
+                } catch (JSONException | RuntimeException invalid) {
+                    reply(request, null, "Media untuk lirik lama tidak dapat diperiksa.");
+                }
+            });
         }
         @JavascriptInterface public void pickFolder(int request, boolean activate) {
             runOnUiThread(() -> {
@@ -196,23 +249,86 @@ public final class MainActivity extends Activity {
         return new FolderCatalog(preferences.getString("folders", "[]"), preferences.getString("folder", null));
     }
 
+    private void openLyricsPicker(int request, File snapshot) {
+        runOnUiThread(() -> {
+            if (closed || picker != -1) {
+                if (snapshot != null) snapshot.delete();
+                reply(request, null, "Pemilih file sudah terbuka.");
+                return;
+            }
+            boolean exporting = snapshot != null;
+            Intent intent = new Intent(exporting ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+            if (exporting) {
+                intent.setType("application/json");
+                intent.putExtra(Intent.EXTRA_TITLE, "ListPlayer-lirik.json");
+            } else {
+                intent.setType("*/*");
+                intent.putExtra(Intent.EXTRA_MIME_TYPES,
+                        new String[]{"application/json", "text/json", "text/plain", "application/octet-stream"});
+            }
+            picker = request;
+            pendingExport = snapshot;
+            try {
+                startActivityForResult(intent, exporting ? EXPORT_LYRICS : IMPORT_LYRICS);
+            } catch (RuntimeException unavailable) {
+                picker = -1;
+                pendingExport = null;
+                if (snapshot != null) snapshot.delete();
+                reply(request, null, "Pemilih file di perangkat tidak tersedia.");
+            }
+        });
+    }
+
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean("activateSelection", activateSelection);
+        if (pendingExport != null) state.putString("exportFile", pendingExport.getName());
         super.onSaveInstanceState(state);
     }
 
     @Override protected void onActivityResult(int which, int result, Intent data) {
         super.onActivityResult(which, result, data);
-        if (which != PICK_FOLDER) return;
+        if (which != PICK_FOLDER && which != IMPORT_LYRICS && which != EXPORT_LYRICS) return;
         int request = picker;
         picker = -1;
+        File snapshot = pendingExport;
+        pendingExport = null;
         if (result != RESULT_OK || data == null || data.getData() == null) {
-            reply(request, null, null);
+            if (snapshot != null) snapshot.delete();
+            reply(request, which == EXPORT_LYRICS ? Boolean.FALSE : null, null);
             return;
         }
         Uri selected = data.getData();
+        if (which == IMPORT_LYRICS || which == EXPORT_LYRICS) {
+            scans.execute(() -> finishLyricsPicker(request, which, selected, snapshot));
+            return;
+        }
         boolean activate = activateSelection;
         scans.execute(() -> loadFolder(request, selected, true, activate));
+    }
+
+    private void finishLyricsPicker(int request, int operation, Uri uri, File snapshot) {
+        try {
+            if (operation == EXPORT_LYRICS) {
+                if (snapshot == null || !snapshot.isFile()) throw new IOException("Ekspor tertunda tidak tersedia.");
+                try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (output == null) throw new IOException("File tidak dapat ditulis.");
+                    Files.copy(snapshot.toPath(), output);
+                }
+                reply(request, true, null);
+            } else if (request != -1) {
+                try (InputStream input = getContentResolver().openInputStream(uri)) {
+                    if (input == null) throw new IOException("File tidak dapat dibaca.");
+                    reply(request, LyricsStore.readDocument(input), null);
+                }
+            }
+        } catch (IOException | JSONException | RuntimeException error) {
+            reply(request, null, operation == EXPORT_LYRICS ? "File ekspor lirik tidak dapat ditulis."
+                    : "File tidak dapat dibaca. Pilih file JSON cadangan lirik yang sesuai.");
+        } finally {
+            if (snapshot != null) snapshot.delete();
+        }
     }
 
     private void loadFolder(int request, Uri uri, boolean selected, boolean activate) {
@@ -248,7 +364,8 @@ public final class MainActivity extends Activity {
 
     private void reply(int request, Object result, String error) {
         if (request == -1 || closed) return;
-        String script = "window.selaFolderResult(" + request + "," + (result == null ? "null" : result.toString())
+        String payload = result == null ? "null" : "JSON.parse(" + JSONObject.quote(result.toString()) + ")";
+        String script = "window.selaFolderResult(" + request + "," + payload
                 + "," + (error == null ? "null" : JSONObject.quote(error)) + ")";
         runOnUiThread(() -> { if (!closed) web.evaluateJavascript(script, null); });
     }

@@ -1,0 +1,93 @@
+[CmdletBinding()]
+param(
+    [string]$SdkRoot = $env:ANDROID_HOME,
+    [string]$JdkRoot = $env:JAVA_HOME,
+    [string]$BuildTools = $env:ANDROID_BUILD_TOOLS,
+    [string]$Platform = 'android-36'
+)
+$ErrorActionPreference = 'Stop'
+$project = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$androidSdkDefault = "${env:ProgramFiles(x86)}\Android\android-sdk"
+if (!$SdkRoot -or !(Test-Path "$SdkRoot\platforms\$Platform\android.jar")) {
+    $SdkRoot = @($env:ANDROID_SDK_ROOT, "$env:LOCALAPPDATA\Android\Sdk", $androidSdkDefault) |
+        Where-Object { $_ -and (Test-Path "$_\platforms\$Platform\android.jar") } | Select-Object -First 1
+}
+if (!$JdkRoot -or !(Test-Path "$JdkRoot\bin\javac.exe")) {
+    $JdkRoot = Get-ChildItem "${env:ProgramFiles(x86)}\Android\openjdk" -Directory -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
+}
+if (!$BuildTools -and $SdkRoot) {
+    $BuildTools = Get-ChildItem "$SdkRoot\build-tools" -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' } |
+        Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1 -ExpandProperty FullName
+}
+if (!$BuildTools) {
+    $cachedTools = Join-Path $env:LOCALAPPDATA 'ListPlayerBuild\android-15'
+    if (Test-Path "$cachedTools\lib\d8.jar") { $BuildTools = $cachedTools }
+}
+if (!$SdkRoot -or !$JdkRoot -or !$BuildTools -or !(Test-Path "$BuildTools\lib\d8.jar")) {
+    throw 'Set -SdkRoot, -JdkRoot and -BuildTools to an Android SDK with platform 36, JDK 17+, and Android build-tools 35+.'
+}
+if (!(Test-Path "$project\web\index.html")) { throw 'The shared web/index.html is missing.' }
+
+function Invoke-Checked ([string]$Binary, [string[]]$CommandArgs) {
+    & $Binary @CommandArgs
+    if ($LASTEXITCODE -ne 0) { throw "$Binary exited with code $LASTEXITCODE." }
+}
+
+$build = Join-Path ([System.IO.Path]::GetTempPath()) ("sela-android-" + [guid]::NewGuid().ToString('N'))
+$sdkJar = Join-Path $SdkRoot "platforms\$Platform\android.jar"
+$java = Join-Path $JdkRoot 'bin\java.exe'
+$signDir = Join-Path $env:LOCALAPPDATA 'Sela\signing'
+$keystore = Join-Path $signDir 'sela.p12'
+$passwordFile = Join-Path $signDir 'keystore-password.txt'
+$dist = Join-Path $project 'dist'
+$apk = Join-Path $dist 'Waternime-Android.apk'
+
+try {
+    New-Item -ItemType Directory -Force "$build\assets", "$build\classes", "$build\dex", $dist, $signDir | Out-Null
+    Copy-Item -Path "$project\web\*" -Destination "$build\assets" -Recurse
+    Copy-Item -LiteralPath "$PSScriptRoot\host.js" -Destination "$build\assets\host.js" -Force
+
+    Invoke-Checked "$BuildTools\aapt2.exe" @('compile','--no-crunch','--dir',"$PSScriptRoot\res",'-o',"$build\resources.zip")
+    Invoke-Checked "$BuildTools\aapt2.exe" @('link','-o',"$build\unsigned.apk",'-I',$sdkJar,
+        '--manifest',"$PSScriptRoot\AndroidManifest.xml",'-A',"$build\assets","$build\resources.zip")
+    $sources = @(Get-ChildItem "$PSScriptRoot\src" -Filter '*.java' -Recurse | Select-Object -ExpandProperty FullName)
+    Invoke-Checked "$JdkRoot\bin\javac.exe" (@('--release','8','-encoding','UTF-8','-classpath',$sdkJar,
+        '-d',"$build\classes") + $sources)
+    Invoke-Checked "$JdkRoot\bin\jar.exe" @('cf',"$build\compiled.jar",'-C',"$build\classes",'.')
+    Invoke-Checked $java @('-cp',"$BuildTools\lib\d8.jar",'com.android.tools.r8.D8','--release','--min-api','26',
+        '--lib',$sdkJar,'--output',"$build\dex","$build\compiled.jar")
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::Open("$build\unsigned.apk", 'Update')
+    try {
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $zip, "$build\dex\classes.dex", 'classes.dex', 'NoCompression') | Out-Null
+    } finally { $zip.Dispose() }
+    Invoke-Checked "$BuildTools\zipalign.exe" @('-f','4',"$build\unsigned.apk","$build\aligned.apk")
+
+    if (!(Test-Path $keystore)) {
+        if (!(Test-Path $passwordFile)) {
+            $secret = New-Object byte[] 32
+            $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+            try { $rng.GetBytes($secret) } finally { $rng.Dispose() }
+            [System.IO.File]::WriteAllText($passwordFile, [Convert]::ToBase64String($secret))
+        }
+        Invoke-Checked "$JdkRoot\bin\keytool.exe" @('-genkeypair','-noprompt','-storetype','PKCS12',
+            '-keystore',$keystore,'-storepass:file',$passwordFile,'-alias','sela','-keyalg','RSA',
+            '-keysize','3072','-validity','10000','-dname','CN=Sela Personal')
+    }
+    if (!(Test-Path $passwordFile)) { throw "Signing password missing at $passwordFile" }
+    Invoke-Checked $java @('-jar',"$BuildTools\lib\apksigner.jar",'sign','--ks',$keystore,
+        '--ks-pass',"file:$passwordFile",'--v4-signing-enabled','false','--out',"$build\signed.apk","$build\aligned.apk")
+    Invoke-Checked $java @('-jar',"$BuildTools\lib\apksigner.jar",'verify','--verbose',"$build\signed.apk")
+    Invoke-Checked "$BuildTools\zipalign.exe" @('-c','4',"$build\signed.apk")
+    Copy-Item -LiteralPath "$build\signed.apk" -Destination $apk -Force
+    Write-Output $apk
+} finally {
+    $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd('\')
+    if ((Test-Path -LiteralPath $build) -and ([System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($build)) -eq $tempRoot) -and
+            ([System.IO.Path]::GetFileName($build) -match '^sela-android-[a-f0-9]{32}$')) {
+        Remove-Item -LiteralPath $build -Recurse -Force
+    }
+}

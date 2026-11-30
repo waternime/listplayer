@@ -1,0 +1,587 @@
+(() => {
+  'use strict';
+
+  const byId = id => document.getElementById(id);
+  const host = window.listPlayerHost;
+  const media = byId('media');
+  const pickerButtons = document.querySelectorAll('[data-action="folder"]');
+  const stage = byId('stage');
+  const controls = byId('video-controls');
+  const welcomeTitle = byId('empty-title').textContent;
+  const welcomeHint = byId('empty-hint').textContent;
+  const collator = new Intl.Collator('id', { numeric: true, sensitivity: 'base' });
+  let state = { volume: 1, muted: false, sessions: {}, lyrics: {} };
+  let folder = null;
+  let catalog = [];
+  let restoreUnavailable = false;
+  let tracks = [];
+  let index = -1;
+  let pendingPosition = null;
+  let intendPlay = false;
+  let playbackGeneration = 0;
+  let lastCheckpoint = 0;
+  let ready = false;
+  let picking = false;
+  let editingId = null;
+  let statusTimeout;
+  let controlsTimeout;
+  let touchingControl = false;
+  let touchOnVideo = false;
+  let saveQueue = Promise.resolve();
+  const drafts = new Map();
+
+  const current = () => tracks[index];
+  const folderKey = () => String(folder.id || folder.name);
+  const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
+  const objectMap = value => Object.assign(Object.create(null),
+    value && typeof value === 'object' && !Array.isArray(value) ? value : {});
+
+  function notify(message) {
+    clearTimeout(statusTimeout);
+    const status = byId('status');
+    status.hidden = false;
+    status.textContent = message;
+    statusTimeout = setTimeout(() => { status.textContent = ''; }, 5500);
+  }
+
+  function displayTime(seconds) {
+    const value = Math.max(0, Math.floor(seconds || 0));
+    const hours = Math.floor(value / 3600);
+    const minutes = Math.floor(value / 60) % 60;
+    const tail = String(value % 60).padStart(2, '0');
+    return hours ? hours + ':' + String(minutes).padStart(2, '0') + ':' + tail : minutes + ':' + tail;
+  }
+
+  function details(track) {
+    const filename = track.name.replace(/\.[^.]+$/, '') || track.name;
+    const divider = filename.indexOf(' - ');
+    const title = divider > 0 ? filename.slice(divider + 3).trim() || filename : filename;
+    const artist = divider > 0 ? filename.slice(0, divider).trim() : '';
+    const parent = track.relativePath?.split(/[\\/]/).slice(0, -1).join(' / ');
+    const extension = track.name.match(/\.([^.]+)$/)?.[1]?.toUpperCase();
+    return { title, artist: artist || parent || folder.name, format: extension || track.type };
+  }
+
+  function rememberPosition() {
+    if (!current() || !folder) return;
+    const position = pendingPosition ?? (Number.isFinite(media.currentTime) ? media.currentTime : 0);
+    state.sessions[folderKey()] = { trackId: current().id, position, playing: intendPlay };
+  }
+
+  function save() {
+    if (!ready) return Promise.resolve();
+    rememberPosition();
+    lastCheckpoint = Date.now();
+    const snapshot = JSON.parse(JSON.stringify(state));
+    const operation = saveQueue.then(() => host.saveState(snapshot));
+    saveQueue = operation.catch(() => notify('Perubahan belum tersimpan. Periksa ruang penyimpanan perangkat.'));
+    return operation;
+  }
+
+  function checkpoint() { return save().catch(() => {}); }
+  window.listPlayerCheckpoint = checkpoint;
+  window.addEventListener('listplayercheckpoint', event => {
+    const saving = checkpoint();
+    event.detail?.waitUntil?.(saving);
+  });
+  window.addEventListener('pagehide', checkpoint);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) checkpoint();
+  });
+
+  function setRange(id, value, max) {
+    const input = byId(id);
+    input.max = String(max || 1);
+    input.value = String(value);
+    input.style.setProperty('--progress', (max ? clamp(value / max, 0, 1) * 100 : 0) + '%');
+  }
+
+  function updateTime() {
+    const duration = Number.isFinite(media.duration) && current() ? media.duration : 0;
+    const position = current() ? (pendingPosition ?? media.currentTime) || 0 : 0;
+    byId('current-time').textContent = displayTime(position);
+    byId('duration').textContent = displayTime(duration);
+    setRange('seek', position, duration);
+    byId('seek').disabled = !duration;
+    byId('seek').setAttribute('aria-valuetext', displayTime(position) + ' dari ' + displayTime(duration));
+    byId('prev').disabled = !current() || (index === 0 && position < 0.25);
+  }
+
+  function updateVolume() {
+    media.volume = state.volume;
+    media.muted = state.muted;
+    setRange('volume', state.muted ? 0 : state.volume, 1);
+    const silent = state.muted || state.volume === 0;
+    byId('mute').setAttribute('aria-pressed', String(silent));
+    byId('mute').setAttribute('aria-label', silent ? 'Aktifkan suara' : 'Bisukan suara');
+    byId('mute').title = byId('mute').getAttribute('aria-label');
+    byId('volume').setAttribute('aria-valuetext', Math.round((state.muted ? 0 : state.volume) * 100) + '%');
+  }
+
+  function updateTransport() {
+    const track = current();
+    const playing = Boolean(track && !media.paused && !media.ended);
+    byId('play').disabled = !track;
+    byId('play').setAttribute('aria-pressed', String(playing));
+    byId('play').setAttribute('aria-label', playing ? 'Jeda' : 'Putar');
+    byId('play').title = playing ? 'Jeda' : 'Putar';
+    byId('next').disabled = index < 0 || index >= tracks.length - 1;
+    byId('stage-expand').disabled = !track || track.type !== 'video';
+    if (!playing) stage.classList.remove('controls-hidden');
+    updateTime();
+  }
+
+  function revealControls() {
+    stage.classList.remove('controls-hidden');
+    clearTimeout(controlsTimeout);
+    if (media.paused || current()?.type !== 'video') return;
+    controlsTimeout = setTimeout(() => {
+      if (!touchingControl && !media.paused && !media.ended && !controls.querySelector(':focus-visible')) {
+        stage.classList.add('controls-hidden');
+      }
+    }, 2600);
+  }
+
+  function fitControlsToPicture() {
+    // object-fit: contain can leave black bars on either axis. Anchor the
+    // timeline to the displayed frame even in a tall window or fullscreen.
+    let side = 0;
+    let bottom = 0;
+    if (current()?.type === 'video' && media.videoWidth && media.videoHeight) {
+      const scale = Math.min(stage.clientWidth / media.videoWidth, stage.clientHeight / media.videoHeight);
+      side = Math.max(0, (stage.clientWidth - scale * media.videoWidth) / 2);
+      bottom = Math.max(0, (stage.clientHeight - scale * media.videoHeight) / 2);
+    }
+    stage.style.setProperty('--picture-side', side + 'px');
+    stage.style.setProperty('--picture-bottom', bottom + 'px');
+  }
+
+  function icon(symbol) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'icon');
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS(svg.namespaceURI, 'use');
+    use.setAttribute('href', '#i-' + symbol);
+    svg.append(use);
+    return svg;
+  }
+
+  function span(className, content = '') {
+    const element = document.createElement('span');
+    element.className = className;
+    element.textContent = content;
+    return element;
+  }
+
+  function makeRow(track, rowIndex) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'track-row';
+    row.dataset.index = String(rowIndex);
+    row.title = track.relativePath || track.name;
+    const model = details(track);
+    const number = span('track-number', String(rowIndex + 1).padStart(2, '0'));
+    const thumbnail = span('track-icon');
+    thumbnail.append(icon(track.type === 'video' ? 'video' : 'note'));
+    const copy = span('track-copy', '');
+    copy.append(span('track-name', model.title), span('track-meta', model.artist));
+    row.append(number, thumbnail, copy, span('track-length', model.format));
+    return row;
+  }
+
+  function renderCollection() {
+    const cards = catalog.map(item => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'folder-card';
+      card.dataset.id = item.id;
+      const active = item.id === folder?.id;
+      if (active) card.setAttribute('aria-current', 'true');
+      const thumbnail = span('collection-icon');
+      thumbnail.append(icon('folder'));
+      const copy = span('folder-card-body');
+      copy.append(span('folder-title', item.name));
+      if (active || item.location) copy.append(span('folder-meta', [active ? 'Sedang dibuka' : '', item.location].filter(Boolean).join(' · ')));
+      const arrow = span('folder-arrow');
+      arrow.append(icon('arrow'));
+      card.append(thumbnail, copy, arrow);
+      card.title = item.location || item.name;
+      return card;
+    });
+    byId('collection-list').replaceChildren(...cards);
+    byId('collection-list').hidden = !cards.length;
+    byId('library-count').textContent = cards.length + ' folder';
+    byId('library-empty').hidden = Boolean(cards.length);
+  }
+
+  function renderLists() {
+    const queueItems = document.createDocumentFragment();
+    tracks.forEach((track, rowIndex) => queueItems.append(makeRow(track, rowIndex)));
+    byId('queue-list').replaceChildren(queueItems);
+    byId('queue-list').hidden = !tracks.length;
+    byId('queue-count').textContent = tracks.length + ' media';
+    byId('active-folder-name').textContent = folder?.name || 'Urutan putar';
+    byId('queue-empty').hidden = tracks.length > 0;
+    renderCollection();
+  }
+
+  function renderLyrics() {
+    const track = current();
+    const text = track && state.lyrics[track.id] || '';
+    byId('lyrics-editor').hidden = !editingId;
+    byId('lyrics-text').hidden = Boolean(editingId) || !text;
+    byId('lyrics-text').textContent = text;
+    byId('lyrics-empty').hidden = Boolean(editingId || text);
+    byId('lyrics-edit').hidden = Boolean(editingId);
+    byId('lyrics-edit').disabled = !track;
+    const editButton = byId('lyrics-edit');
+    const editLabel = editButton.querySelector('[data-label]') || editButton.querySelector('span');
+    if (editLabel) editLabel.textContent = text ? 'Edit lirik' : 'Tambah lirik';
+    editButton.setAttribute('aria-label', text ? 'Edit lirik' : 'Tambah lirik');
+    if (byId('lyrics-hint')) byId('lyrics-hint').textContent = track
+      ? 'Lirik yang kamu simpan akan muncul di sini.' : 'Pilih media untuk menambahkan lirik.';
+  }
+
+  function renderCurrent() {
+    const track = current();
+    const model = track && details(track);
+    const isVideo = track?.type === 'video';
+    media.hidden = !isVideo;
+    byId('stage-cover').hidden = Boolean(isVideo);
+    byId('empty-prompt').hidden = Boolean(track);
+    controls.hidden = !track;
+    const missingTrack = !track && folder && Boolean(state.sessions[folderKey()]?.trackId);
+    let title = welcomeTitle;
+    let hint = welcomeHint;
+    if (restoreUnavailable) {
+      title = 'Folder terakhir belum tersedia';
+      hint = 'Sambungkan penyimpanannya kembali, lalu buka folder dari Koleksi.';
+    } else if (missingTrack) {
+      title = 'Media terakhir belum tersedia';
+      hint = 'Kembalikan file ke lokasi semula atau pilih media lain dari antrean.';
+    } else if (folder && !tracks.length) {
+      title = 'Folder ini belum berisi media';
+      hint = 'Tambahkan video atau musik ke folder ini, lalu buka lagi dari Koleksi.';
+    }
+    byId('empty-title').textContent = title;
+    byId('empty-hint').textContent = hint;
+    byId('empty-library').hidden = !catalog.length;
+    byId('empty-prompt').querySelector('[data-action="folder"]').hidden = Boolean(catalog.length);
+    byId('stage').classList.toggle('is-audio', track?.type === 'audio');
+    byId('stage').classList.toggle('has-track', Boolean(track));
+    const queue = byId('queue-list');
+    queue.querySelector('[aria-current]')?.removeAttribute('aria-current');
+    const row = track && queue.children[index];
+    if (row) {
+      row.setAttribute('aria-current', 'true');
+      const bounds = row.getBoundingClientRect();
+      const frame = queue.getBoundingClientRect();
+      if (bounds.top < frame.top) queue.scrollTop += bounds.top - frame.top;
+      else if (bounds.bottom > frame.bottom) queue.scrollTop += bounds.bottom - frame.bottom;
+    }
+    if ('mediaSession' in navigator && typeof MediaMetadata !== 'undefined') {
+      navigator.mediaSession.metadata = model ? new MediaMetadata({ title: model.title, artist: model.artist }) : null;
+    }
+    updateTransport();
+    fitControlsToPicture();
+    revealControls();
+    renderLyrics();
+  }
+
+  function leaveEditor() {
+    if (editingId) drafts.set(editingId, byId('lyrics-input').value);
+    editingId = null;
+  }
+
+  function play() {
+    if (!current()) return;
+    const generation = playbackGeneration;
+    intendPlay = true;
+    if (media.ended) media.currentTime = 0;
+    media.play().catch(error => {
+      if (generation !== playbackGeneration || error.name === 'AbortError') return;
+      intendPlay = false;
+      updateTransport();
+      checkpoint();
+      if (error.name === 'NotAllowedError') notify('Tekan Putar untuk melanjutkan.');
+    });
+  }
+
+  function selectTrack(newIndex, position, playing, savePrevious = true) {
+    if (savePrevious) rememberPosition();
+    leaveEditor();
+    playbackGeneration++;
+    media.pause();
+    index = newIndex;
+    pendingPosition = current() && position > 0 ? position : null;
+    intendPlay = Boolean(current() && playing);
+    if (current()) media.src = current().url;
+    else media.removeAttribute('src');
+    media.load();
+    renderCurrent();
+    if (intendPlay) play();
+    checkpoint();
+  }
+
+  function openFolder(result, fromPicker) {
+    rememberPosition();
+    restoreUnavailable = false;
+    folder = result;
+    tracks = result.tracks.slice().sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'video' ? -1 : 1;
+      return collator.compare(a.relativePath || a.name, b.relativePath || b.name);
+    });
+    const session = state.sessions[folderKey()];
+    const restored = session ? tracks.findIndex(track => track.id === session.trackId) : -1;
+    renderLists();
+    // A removable drive or a moved file can reappear days later. Keep its
+    // checkpoint until the listener explicitly chooses another track.
+    const target = session?.trackId ? restored : tracks.length ? 0 : -1;
+    selectTrack(target,
+      restored >= 0 && Number.isFinite(session.position) ? session.position : 0,
+      restored >= 0 ? session.playing : fromPicker, false);
+    if (!tracks.length) notify('Folder ini kosong atau belum berisi format media yang dikenali.');
+  }
+
+  function pickerDisabled(disabled) {
+    for (const button of pickerButtons) button.disabled = disabled;
+    byId('collection-list').setAttribute('aria-busy', String(disabled));
+  }
+
+  async function chooseFolder(id) {
+    if (!ready || picking) return;
+    if (id && id === folder?.id && current()) {
+      showView('player');
+      return;
+    }
+    picking = true;
+    pickerDisabled(true);
+    try {
+      const activate = Boolean(id) || !catalog.length;
+      const result = id ? await host.openFolder(id) : await host.pickFolder(activate);
+      if (!result) return;
+      const existing = catalog.some(item => item.id === result.id);
+      if (!existing) catalog.push({ id: result.id, name: result.name });
+      if (activate) {
+        openFolder(result, true);
+        showView('player');
+      }
+      catalog = await host.listFolders();
+      renderCollection();
+      if (!activate) notify(existing ? 'Folder ini sudah ada di Koleksi.' : 'Folder ditambahkan ke Koleksi.');
+    } catch (error) {
+      if (error.name !== 'AbortError') notify('Folder belum bisa dibuka. Periksa akses folder dan sambungkan penyimpanannya.');
+    } finally {
+      picking = false;
+      pickerDisabled(false);
+    }
+  }
+
+  function showView(view) {
+    for (const item of ['player', 'library']) {
+      byId(item + '-view').hidden = item !== view;
+      const nav = byId('nav-' + item);
+      if (view === item) nav.setAttribute('aria-current', 'page');
+      else nav.removeAttribute('aria-current');
+    }
+    if (view === 'player') revealControls();
+  }
+
+  function showTab(tab) {
+    for (const name of ['queue', 'lyrics']) {
+      const selected = name === tab;
+      byId('tab-' + name).setAttribute('aria-selected', String(selected));
+      byId('tab-' + name).tabIndex = selected ? 0 : -1;
+      byId('panel-' + name).hidden = !selected;
+    }
+  }
+
+  function togglePlay() {
+    if (!current()) return;
+    if (media.paused) play();
+    else { intendPlay = false; media.pause(); }
+  }
+
+  function previous() {
+    if (index > 0) selectTrack(index - 1, 0, true);
+    else if (current()) { pendingPosition = null; media.currentTime = 0; checkpoint(); }
+  }
+
+  function next() {
+    if (index >= 0 && index + 1 < tracks.length) selectTrack(index + 1, 0, true);
+  }
+
+  async function fullscreen() {
+    if (current()?.type !== 'video') return;
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await byId('stage').requestFullscreen();
+    } catch { notify('Layar penuh belum tersedia di perangkat ini.'); }
+  }
+
+  for (const button of pickerButtons) button.addEventListener('click', () => chooseFolder());
+  byId('empty-library').addEventListener('click', () => showView('library'));
+  for (const name of ['player', 'library']) byId('nav-' + name).addEventListener('click', () => showView(name));
+  for (const name of ['queue', 'lyrics']) {
+    const tab = byId('tab-' + name);
+    tab.addEventListener('click', () => showTab(name));
+    tab.addEventListener('keydown', e => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      const other = e.key === 'Home' ? 'queue' : e.key === 'End' ? 'lyrics' : name === 'queue' ? 'lyrics' : 'queue';
+      e.preventDefault(); showTab(other); byId('tab-' + other).focus();
+    });
+  }
+  byId('collection-list').addEventListener('click', event => {
+    const card = event.target.closest('.folder-card');
+    if (card) chooseFolder(card.dataset.id);
+  });
+  byId('queue-list').addEventListener('click', event => {
+    const row = event.target.closest('.track-row');
+    if (!row) return;
+    const target = Number(row.dataset.index);
+    if (target !== index) selectTrack(target, 0, true);
+    else play();
+  });
+  byId('prev').addEventListener('click', previous);
+  byId('next').addEventListener('click', next);
+  byId('play').addEventListener('click', togglePlay);
+  stage.addEventListener('pointermove', event => {
+    if (event.pointerType !== 'touch') revealControls();
+  });
+  stage.addEventListener('pointerdown', event => {
+    touchOnVideo = event.pointerType === 'touch' && event.target === media;
+    touchingControl = controls.contains(event.target);
+    revealControls();
+  });
+  function releaseControl() {
+    if (!touchingControl) return;
+    touchingControl = false;
+    revealControls();
+  }
+  window.addEventListener('pointerup', releaseControl);
+  window.addEventListener('pointercancel', releaseControl);
+  controls.addEventListener('focusin', revealControls);
+  controls.addEventListener('focusout', revealControls);
+  media.addEventListener('click', () => {
+    if (!touchOnVideo || media.paused) togglePlay();
+    touchOnVideo = false;
+    revealControls();
+  });
+  byId('stage-expand').addEventListener('click', fullscreen);
+  document.addEventListener('fullscreenchange', () => {
+    const label = document.fullscreenElement ? 'Keluar dari layar penuh' : 'Layar penuh';
+    byId('stage-expand').setAttribute('aria-label', label);
+    byId('stage-expand').title = label;
+    revealControls();
+  });
+  byId('seek').addEventListener('input', event => {
+    if (!Number.isFinite(media.duration)) return;
+    pendingPosition = null;
+    media.currentTime = clamp(Number(event.target.value), 0, media.duration);
+    updateTime();
+  });
+  byId('seek').addEventListener('change', checkpoint);
+  byId('volume').addEventListener('input', event => {
+    state.volume = clamp(Number(event.target.value), 0, 1);
+    state.muted = false;
+    updateVolume();
+  });
+  byId('volume').addEventListener('change', checkpoint);
+  byId('mute').addEventListener('click', () => {
+    if (state.volume === 0) { state.volume = 0.6; state.muted = false; }
+    else state.muted = !state.muted;
+    updateVolume();
+    checkpoint();
+  });
+
+  byId('lyrics-edit').addEventListener('click', () => {
+    if (!current()) return;
+    editingId = current().id;
+    byId('lyrics-input').value = drafts.get(editingId) ?? state.lyrics[editingId] ?? '';
+    renderLyrics(); byId('lyrics-input').focus();
+  });
+  byId('lyrics-cancel').addEventListener('click', () => {
+    drafts.delete(editingId); editingId = null; renderLyrics(); byId('lyrics-edit').focus();
+  });
+  byId('lyrics-save').addEventListener('click', async () => {
+    if (!editingId) return;
+    const id = editingId;
+    const value = byId('lyrics-input').value.trim();
+    if (value) state.lyrics[id] = value;
+    else delete state.lyrics[id];
+    try { await save(); } catch { return; }
+    drafts.delete(id);
+    if (editingId === id) {
+      editingId = null; renderLyrics(); byId('lyrics-edit').focus();
+    }
+    notify(value ? 'Lirik tersimpan di perangkat ini.' : 'Lirik dihapus.');
+  });
+
+  media.addEventListener('loadedmetadata', () => {
+    if (!current() || media.currentSrc !== media.src) return;
+    if (pendingPosition !== null) {
+      const duration = media.duration;
+      media.currentTime = Number.isFinite(duration) ? clamp(pendingPosition, 0, Math.max(0, duration - 0.1)) : pendingPosition;
+      pendingPosition = null;
+    }
+    fitControlsToPicture();
+    updateTransport();
+  });
+  media.addEventListener('resize', fitControlsToPicture);
+  if (window.ResizeObserver) new ResizeObserver(fitControlsToPicture).observe(stage);
+  else window.addEventListener('resize', fitControlsToPicture);
+  media.addEventListener('durationchange', updateTime);
+  media.addEventListener('timeupdate', () => {
+    updateTime();
+    if (current() && !media.paused && Date.now() - lastCheckpoint >= 2000) checkpoint();
+  });
+  media.addEventListener('play', () => {
+    if (!media.paused) intendPlay = true;
+    updateTransport(); revealControls(); checkpoint();
+  });
+  media.addEventListener('pause', () => {
+    if (media.paused && media.readyState >= 1 && !media.ended) intendPlay = false;
+    updateTransport(); checkpoint();
+  });
+  media.addEventListener('ended', () => {
+    if (!media.ended) return;
+    if (index + 1 < tracks.length) next();
+    else { intendPlay = false; media.currentTime = 0; updateTransport(); checkpoint(); }
+  });
+  media.addEventListener('error', () => {
+    if (!current() || !media.error) return;
+    intendPlay = false;
+    notify('Media gagal diputar. Periksa file atau pilih media lain dari antrean.');
+    updateTransport(); checkpoint();
+  });
+
+  document.addEventListener('keydown', event => {
+    if (event.target.closest('textarea, input, button, [contenteditable="true"]') || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.code === 'Space' && current()) { event.preventDefault(); togglePlay(); revealControls(); }
+  });
+  if ('mediaSession' in navigator) {
+    for (const [action, fn] of Object.entries({ play, pause: () => media.pause(), previoustrack: previous, nexttrack: next })) {
+      try { navigator.mediaSession.setActionHandler(action, fn); } catch { /* Optional OS controls. */ }
+    }
+  }
+
+  async function start() {
+    pickerDisabled(true);
+    try {
+      const stored = await host.getState() || {};
+      state = { volume: Number.isFinite(stored.volume) ? clamp(stored.volume, 0, 1) : 0.8,
+        muted: stored.muted === true, sessions: objectMap(stored.sessions), lyrics: objectMap(stored.lyrics) };
+      updateVolume();
+      catalog = await host.listFolders();
+      const savedFolder = await host.restoreFolder();
+      ready = true;
+      if (savedFolder) openFolder(savedFolder, false);
+      else { renderLists(); renderCurrent(); }
+    } catch {
+      restoreUnavailable = catalog.length > 0;
+      ready = true; renderLists(); renderCurrent(); updateVolume();
+      notify('Folder terakhir belum bisa dibuka. Buka Koleksi untuk memilih folder.');
+    } finally { pickerDisabled(false); }
+  }
+  start();
+})();

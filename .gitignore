@@ -1,0 +1,22 @@
+# Paket rilis dan berkas hasil build
+/dist/
+build/
+.gradle/
+node_modules/
+*.apk
+*.aab
+*.idsig
+
+# Konfigurasi perangkat dan kunci penandatanganan pribadi
+local.properties
+.env
+.env.*
+!.env.example
+signing/
+keystore-password.txt
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key

@@ -52,6 +52,15 @@ if (!window.listPlayerHost) {
       return found;
     },
     listFolders: async () => Array.from(folders.values(), ({ id, name }) => ({ id, name })),
+    removeFolder: async id => {
+      const folder = folders.get(id);
+      if (!folder) return { removed: false, activeRemoved: false };
+      const activeRemoved = id === activeId;
+      if (activeRemoved) activeId = null;
+      folders.delete(id);
+      for (const track of folder.tracks) URL.revokeObjectURL(track.url);
+      return { removed: true, activeRemoved };
+    },
     restoreFolder: async () => folders.get(activeId) || null,
     openFolder: async id => {
       if (!folders.has(id)) throw new Error('Pilih kembali folder ini.');

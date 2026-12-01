@@ -7,20 +7,26 @@ Pemutar video dan musik lokal untuk Android dan Windows. Pilih folder media seka
 Paket Android dan Windows tersedia di bagian **Assets** pada [rilis terbaru ListPlayer](https://github.com/waternime/listplayer/releases/latest).
 
 - **Android 8 ke atas** — buka halaman rilis di browser HP, ketuk `ListPlayer-Android.apk`, lalu buka unduhan dan pilih **Instal**. Jika Android meminta izin pemasangan, izinkan untuk browser atau pengelola file yang sedang digunakan.
-- **Windows x64** — unduh `ListPlayer-Windows-x64.zip`, ekstrak seluruh ZIP ke folder yang dapat kamu tulis, lalu buka `ListPlayer.exe`. Dalam proyek lokal, program hasil ekstraksi dapat dijalankan dari `dist/ListPlayer/ListPlayer.exe`.
+- **Windows x64** — unduh `ListPlayer-Windows-x64.zip`, ekstrak seluruh ZIP ke folder yang dapat kamu tulis, lalu buka `ListPlayer.exe`. Dalam proyek lokal, versi 1.3 dapat dijalankan dari `dist/ListPlayer-1.3/ListPlayer.exe`.
 
 ## Koleksi dan pemutar
 
 1. Tekan **Pilih folder** saat pertama kali membuka pemutar. ListPlayer membaca video dan musik di dalam folder beserta subfoldernya.
-2. Untuk menambahkan folder lain, buka **Koleksi → Tambah folder**. Tekan kartu folder untuk membukanya di pemutar.
+2. Untuk menambahkan folder lain, buka **Koleksi → Tambah folder**. Folder boleh berisi MP3, audio lain, video, atau campurannya. Tekan kartu folder untuk membukanya di pemutar. Tombol hapus pada kartu melepas folder dari Koleksi dan mempertahankan berkas media aslinya. Folder aktif yang dilepas menghentikan pemutaran. Folder itu dapat ditambahkan lagi, bersama posisi dan lirik yang tersimpan.
 3. Pilih media di **Antrean**. Gerakkan mouse atau sentuh video untuk melihat kontrol putar/jeda, sebelumnya, berikutnya, volume, posisi waktu, dan layar penuh. Pada desktop, judul tampil di atas video. Gambar mini berasal dari cuplikan awal masing-masing video dan dimuat saat mendekati layar.
 4. Buka **Lirik → Tambah lirik**, masukkan teks, lalu tekan **Simpan**.
+
+Panah kiri dan kanan pada keyboard melompat mundur atau maju 10 detik. Saat menyunting lirik atau memakai slider, tombol panah mengikuti kontrol tersebut. Pada HP, ketuk dua kali sisi kiri atau kanan pemutar untuk melompat 10 detik. Gerakan ini berlaku untuk video dan audio.
+
+File MP3 dapat langsung diputar di Android dan Windows dengan tombol jeda, volume, antrean, dan lirik yang sama. Untuk menghemat penyimpanan HP, tambahkan folder berisi file audio yang kamu miliki. Memutar suara dari file video tetap memakai ukuran berkas video itu.
+
+MP4 dan MKV merupakan wadah media yang dapat berisi codec berbeda. Jika gambar tidak dapat dibaca, pemutar menampilkan pesan di layar. Salinan MP4 berisi video H.264 dan audio AAC biasanya lebih mudah diputar di kedua platform.
 
 Setiap folder mengingat file terakhir, posisi putar, dan status putar atau jeda. Jika drive sedang dilepas, sambungkan kembali dan buka folder dari Koleksi untuk melanjutkan. Dukungan codec mengikuti perangkat.
 
 ## Data portabel di Windows
 
-ListPlayer 1.2.1 menyimpan data pribadi di folder `Data` di sebelah `ListPlayer.exe`.
+ListPlayer menyimpan data pribadi di folder `Data` di sebelah `ListPlayer.exe`.
 
 | Berkas | Isi |
 | --- | --- |
@@ -38,7 +44,7 @@ Di Windows, tekan **Koleksi → Buka folder lirik** untuk membuka `Data/Lirik`. 
 
 ## Pembaruan dari Waternime atau Sela
 
-- **Android** — pasang APK ListPlayer 1.2.1 sebagai pembaruan agar izin folder, riwayat putar, dan lirik lama tetap tersedia.
+- **Android** — pasang APK ListPlayer terbaru sebagai pembaruan agar izin folder, riwayat putar, dan lirik lama tetap tersedia.
 - **Windows** — tutup aplikasi lama sebelum membuka ListPlayer. Jika versi Waternime sebelumnya sudah memiliki folder `Data` di sebelah program, salin folder itu ke sebelah `ListPlayer.exe`. ListPlayer juga dapat membaca simpanan versi terdahulu dari `%APPDATA%\Sela` serta lirik lama dari `Waternime/Lirik/lirik.json` di Dokumen pengguna. Profil runtime Electron tetap memakai `%APPDATA%\Sela` agar aplikasi mengenali versi lama yang sedang berjalan.
 - Folder terakhir dari Sela masuk ke Koleksi bersama sesi yang tersimpan. Folder lain yang pernah dibuka dapat ditambahkan kembali. Sambungkan drive berisi media lama sebelum mengekspor lirik agar aplikasi dapat mencocokkan lirik dengan file yang sama setelah dipindahkan.
 

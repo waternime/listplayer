@@ -39,16 +39,25 @@ function portablePaths(directory) {
 function initializePortableData(paths, legacyProfile, legacyLyricsPath) {
   fs.mkdirSync(paths.directory, { recursive: true });
   const localPreferences = readIfPresent(paths.preferences, parseJson);
-  const existingCatalog = readIfPresent(paths.catalog, parseJson);
   if (localPreferences === undefined) {
+    const existingCatalog = readIfPresent(paths.catalog, parseJson);
     const old = readIfPresent(path.join(legacyProfile, 'player.json'), parseJson) ?? {};
     if (typeof old !== 'object' || Array.isArray(old)) throw new Error('Pengaturan lama tidak dapat dibaca.');
     const catalog = existingCatalog ?? old.folders ?? readIfPresent(path.join(legacyProfile, 'folder-catalog.json'), parseJson) ?? [];
-    const folders = [...new Set([...(Array.isArray(catalog) ? catalog : []), old.folder].filter(x => typeof x === 'string' && x))];
+    // An existing portable catalog records removals too. Only the initial
+    // import, with no portable catalog, may append the older active folder.
+    const folder = existingCatalog === undefined || (Array.isArray(existingCatalog) && existingCatalog.includes(old.folder))
+      ? old.folder ?? null : null;
+    const folders = [...new Set([...(Array.isArray(catalog) ? catalog : []), folder].filter(x => typeof x === 'string' && x))];
     if (existingCatalog === undefined) writeJson(paths.catalog, folders);
-    writeJson(paths.preferences, { ...old, folder: old.folder ?? null, folders, state: old.state ?? {} });
-  } else if (existingCatalog === undefined) {
-    writeJson(paths.catalog, Array.isArray(localPreferences?.folders) ? localPreferences.folders : []);
+    writeJson(paths.preferences, { ...old, folder, folders, state: old.state ?? {} });
+  } else if (Array.isArray(localPreferences?.folders)) {
+    let backup;
+    try { backup = readIfPresent(paths.catalog, parseJson); }
+    catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+    if (JSON.stringify(backup) !== JSON.stringify(localPreferences.folders)) {
+      writeJson(paths.catalog, localPreferences.folders);
+    }
   }
 
   const retry = path.join(paths.directory, '.legacy-lyrics-pending');

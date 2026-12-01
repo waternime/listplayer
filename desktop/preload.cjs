@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('listPlayerHost', {
   pickFolder: (activate = true) => ipcRenderer.invoke('folder:pick', activate),
   listFolders: () => ipcRenderer.invoke('folder:list'),
   openFolder: (id) => ipcRenderer.invoke('folder:open', id),
+  removeFolder: (id) => ipcRenderer.invoke('folder:remove', id),
   restoreFolder: () => ipcRenderer.invoke('folder:restore'),
   getState: () => ipcRenderer.invoke('state:read'),
   saveState: (state) => ipcRenderer.invoke('state:save', state),

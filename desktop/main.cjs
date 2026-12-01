@@ -61,7 +61,17 @@ function loadPreferences() {
 
 function store(next, catalogChanged = false) {
   if (catalogChanged) writeJson(data.catalog, next.folders);
-  writeJson(data.preferences, next);
+  try {
+    writeJson(data.preferences, next);
+  } catch (error) {
+    if (catalogChanged) {
+      // player.json is the commit point. Restore its previous catalog if the
+      // commit fails. Startup also reconciles the backup after an interruption.
+      try { writeJson(data.catalog, preferences.folders); }
+      catch (repairError) { console.error('Cadangan daftar folder belum pulih.', repairError.message); }
+    }
+    throw error;
+  }
   preferences = next;
 }
 
@@ -121,6 +131,19 @@ function registerChannels() {
     const root = preferences.folders.find(folder => describeFolder(folder).id === id);
     if (!root) throw new Error('Folder belum ditambahkan ke koleksi.');
     return loadFolder(root, true);
+  }));
+  trustedHandler('folder:remove', id => queueFolder(() => {
+    if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id)) throw new Error('ID folder tidak valid.');
+    const root = preferences.folders.find(folder => describeFolder(folder).id === id);
+    if (!root) return { removed: false, activeRemoved: false };
+    const activeRemoved = preferences.folder === root;
+    store({
+      ...preferences,
+      folder: activeRemoved ? null : preferences.folder,
+      folders: preferences.folders.filter(folder => folder !== root),
+    }, true);
+    if (activeLibrary?.root === root) activeLibrary = null;
+    return { removed: true, activeRemoved };
   }));
   trustedHandler('folder:pick', (activate = true) => queueFolder(async () => {
     const result = await dialog.showOpenDialog(window, {

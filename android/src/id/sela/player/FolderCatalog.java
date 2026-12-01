@@ -28,6 +28,8 @@ final class FolderCatalog {
 
     void remember(String uri, String name) { folders.put(uri, name); }
 
+    void forget(String uri) { folders.remove(uri); }
+
     boolean contains(String uri) { return folders.containsKey(uri); }
 
     List<String> addresses() { return new ArrayList<>(folders.keySet()); }

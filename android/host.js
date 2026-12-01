@@ -30,6 +30,7 @@
     restoreFolder: () => requestNative('restoreFolder'),
     listFolders: () => requestNative('listFolders'),
     openFolder: folderId => requestNative('openFolder', folderId),
+    removeFolder: folderId => requestNative('removeFolder', folderId),
     getLyricsInfo: async () => ({ location: 'Penyimpanan pribadi ListPlayer / Lirik / lirik.json', canReveal: false }),
     exportLyrics: lyrics => requestNative('exportLyrics', JSON.stringify(lyrics)),
     importLyrics: () => requestNative('importLyrics'),

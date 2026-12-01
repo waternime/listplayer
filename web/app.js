@@ -29,7 +29,10 @@
   let statusTimeout;
   let controlsTimeout;
   let touchingControl = false;
-  let touchOnVideo = false;
+  let touchOnSurface = false;
+  let tapStart = null;
+  let lastTap = null;
+  let seekFeedbackTimeout;
   let saveQueue = Promise.resolve();
   const drafts = new Map();
 
@@ -194,12 +197,17 @@
 
   function renderCollection() {
     const cards = catalog.map(item => {
+      const entry = document.createElement('div');
+      entry.className = 'folder-entry';
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'folder-card';
       card.dataset.id = item.id;
       const active = item.id === folder?.id;
-      if (active) card.setAttribute('aria-current', 'true');
+      if (active) {
+        card.setAttribute('aria-current', 'true');
+        entry.classList.add('is-active');
+      }
       const thumbnail = span('collection-icon');
       thumbnail.append(icon('folder'));
       const copy = span('folder-card-body');
@@ -209,7 +217,15 @@
       arrow.append(icon('arrow'));
       card.append(thumbnail, copy, arrow);
       card.title = item.location || item.name;
-      return card;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'folder-remove';
+      remove.dataset.id = item.id;
+      remove.title = 'Keluarkan ' + item.name + ' dari Koleksi';
+      remove.setAttribute('aria-label', remove.title);
+      remove.append(icon('remove-folder'));
+      entry.append(card, remove);
+      return entry;
     });
     byId('collection-list').replaceChildren(...cards);
     byId('collection-list').hidden = !cards.length;
@@ -253,6 +269,12 @@
     byId('now-title').textContent = model?.title || '';
     byId('now-title').title = track?.name || '';
     const isVideo = track?.type === 'video';
+    const isAudio = track?.type === 'audio';
+    byId('audio-info').hidden = !isAudio;
+    byId('audio-format').textContent = isAudio ? 'Audio · ' + model.format.toUpperCase() : '';
+    byId('audio-title').textContent = isAudio ? model.title : '';
+    byId('media-notice').hidden = true;
+    byId('media-notice').textContent = '';
     media.hidden = !isVideo;
     byId('stage-cover').hidden = Boolean(isVideo);
     byId('empty-prompt').hidden = Boolean(track);
@@ -323,6 +345,7 @@
 
   function selectTrack(newIndex, position, playing, savePrevious = true) {
     if (savePrevious) rememberPosition();
+    clearGesture();
     leaveEditor();
     playbackGeneration++;
     media.pause();
@@ -359,7 +382,43 @@
 
   function pickerDisabled(disabled) {
     for (const button of pickerButtons) button.disabled = disabled;
+    for (const button of byId('collection-list').querySelectorAll('button')) button.disabled = disabled;
     byId('collection-list').setAttribute('aria-busy', String(disabled));
+  }
+
+  async function removeFolder(id) {
+    if (!ready || picking) return;
+    const itemIndex = catalog.findIndex(item => item.id === id);
+    if (itemIndex < 0) return;
+    const name = catalog[itemIndex].name;
+    const focusInCollection = byId('collection-list').contains(document.activeElement);
+    picking = true;
+    pickerDisabled(true);
+    try {
+      if (folder?.id === id) await checkpoint();
+      const result = await host.removeFolder(id);
+      catalog = catalog.filter(item => item.id !== id);
+      if (result.activeRemoved || folder?.id === id) {
+        folder = null;
+        tracks = [];
+        restoreUnavailable = false;
+        renderLists();
+        selectTrack(-1, 0, false, false);
+      } else {
+        renderCollection();
+      }
+      notify(result.removed ? name + ' dikeluarkan dari Koleksi. File tetap di perangkat.' : 'Folder ini sudah tidak ada di Koleksi.');
+    } catch {
+      notify('Folder belum bisa dikeluarkan dari Koleksi. Coba lagi.');
+    } finally {
+      picking = false;
+      pickerDisabled(false);
+      if (focusInCollection && !byId('library-view').hidden && document.activeElement === document.body) {
+        const cards = byId('collection-list').querySelectorAll('.folder-card');
+        const target = cards[Math.min(itemIndex, cards.length - 1)] || byId('library-view').querySelector('[data-action="folder"]');
+        target.focus();
+      }
+    }
   }
 
   async function chooseFolder(id) {
@@ -393,6 +452,7 @@
   }
 
   function showView(view) {
+    clearGesture();
     for (const item of ['player', 'library']) {
       byId(item + '-view').hidden = item !== view;
       const nav = byId('nav-' + item);
@@ -415,6 +475,44 @@
     if (!current()) return;
     if (media.paused) play();
     else { intendPlay = false; media.pause(); }
+  }
+
+  function clearGesture() {
+    tapStart = null;
+    lastTap = null;
+    clearTimeout(seekFeedbackTimeout);
+    byId('seek-feedback').hidden = true;
+  }
+
+  function skipSeconds(direction) {
+    if (!current() || !Number.isFinite(media.duration) || media.duration <= 0) return;
+    pendingPosition = null;
+    // Seeking just inside the last frame keeps a paused track from advancing the queue.
+    media.currentTime = clamp(media.currentTime + 10 * direction, 0, Math.max(0, media.duration - 0.05));
+    updateTime();
+    revealControls();
+    const feedback = byId('seek-feedback');
+    feedback.dataset.side = direction < 0 ? 'left' : 'right';
+    feedback.textContent = direction < 0 ? '−10 dtk' : '+10 dtk';
+    feedback.hidden = false;
+    clearTimeout(seekFeedbackTimeout);
+    seekFeedbackTimeout = setTimeout(() => { feedback.hidden = true; }, 750);
+    checkpoint();
+  }
+
+  function tapSide(x, y) {
+    const bounds = stage.getBoundingClientRect();
+    let width = bounds.width;
+    let height = bounds.height;
+    if (current()?.type === 'video' && media.videoWidth && media.videoHeight) {
+      const scale = Math.min(width / media.videoWidth, height / media.videoHeight);
+      width = media.videoWidth * scale;
+      height = media.videoHeight * scale;
+    }
+    const centerX = bounds.left + bounds.width / 2;
+    const centerY = bounds.top + bounds.height / 2;
+    if (Math.abs(x - centerX) > width / 2 || Math.abs(y - centerY) > height / 2) return 0;
+    return x < centerX ? -1 : 1;
   }
 
   function previous() {
@@ -447,6 +545,8 @@
     });
   }
   byId('collection-list').addEventListener('click', event => {
+    const remove = event.target.closest('.folder-remove');
+    if (remove) { removeFolder(remove.dataset.id); return; }
     const card = event.target.closest('.folder-card');
     if (card) chooseFolder(card.dataset.id);
   });
@@ -462,9 +562,19 @@
   byId('play').addEventListener('click', togglePlay);
   stage.addEventListener('pointermove', event => {
     if (event.pointerType !== 'touch') revealControls();
+    if (tapStart?.id === event.pointerId && Math.hypot(event.clientX - tapStart.x, event.clientY - tapStart.y) > 14) {
+      tapStart = null;
+      lastTap = null;
+    }
   });
   stage.addEventListener('pointerdown', event => {
-    touchOnVideo = event.pointerType === 'touch' && event.target === media;
+    const surface = event.target === media || event.target === byId('stage-cover');
+    touchOnSurface = event.pointerType === 'touch' && surface;
+    if (current() && touchOnSurface && event.isPrimary) {
+      tapStart = { id: event.pointerId, time: event.timeStamp, x: event.clientX, y: event.clientY };
+    } else {
+      tapStart = lastTap = null;
+    }
     touchingControl = controls.contains(event.target);
     revealControls();
   });
@@ -473,13 +583,29 @@
     touchingControl = false;
     revealControls();
   }
-  window.addEventListener('pointerup', releaseControl);
-  window.addEventListener('pointercancel', releaseControl);
+  window.addEventListener('pointerup', event => {
+    releaseControl();
+    if (tapStart?.id !== event.pointerId) return;
+    const start = tapStart;
+    tapStart = null;
+    const side = tapSide(event.clientX, event.clientY);
+    if (!side || side !== tapSide(start.x, start.y) || event.timeStamp - start.time > 360 || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 14) {
+      lastTap = null;
+      return;
+    }
+    if (lastTap?.side === side && event.timeStamp - lastTap.time < 380 && Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 44) {
+      lastTap = null;
+      skipSeconds(side);
+    } else {
+      lastTap = { side, time: event.timeStamp, x: event.clientX, y: event.clientY };
+    }
+  });
+  window.addEventListener('pointercancel', () => { tapStart = lastTap = null; releaseControl(); });
   controls.addEventListener('focusin', revealControls);
   controls.addEventListener('focusout', revealControls);
-  media.addEventListener('click', () => {
-    if (!touchOnVideo || media.paused) togglePlay();
-    touchOnVideo = false;
+  stage.addEventListener('click', event => {
+    if (event.target !== media && event.target !== byId('stage-cover')) return;
+    if (!touchOnSurface && event.pointerType !== 'touch' && !event.sourceCapabilities?.firesTouchEvents) togglePlay();
     revealControls();
   });
   byId('stage-expand').addEventListener('click', fullscreen);
@@ -609,7 +735,14 @@
     fitControlsToPicture();
     updateTransport();
   });
-  media.addEventListener('resize', fitControlsToPicture);
+  function checkVideoPicture() {
+    if (current()?.type !== 'video' || media.currentSrc !== media.src || media.readyState < 2 || media.error) return;
+    const notice = byId('media-notice');
+    notice.hidden = media.videoWidth > 0 && media.videoHeight > 0;
+    notice.textContent = notice.hidden ? '' : 'Gambar video tidak dapat dibaca di perangkat ini. Coba versi MP4 H.264/AAC.';
+  }
+  media.addEventListener('loadeddata', checkVideoPicture);
+  media.addEventListener('resize', () => { fitControlsToPicture(); checkVideoPicture(); });
   if (window.ResizeObserver) new ResizeObserver(fitControlsToPicture).observe(stage);
   else window.addEventListener('resize', fitControlsToPicture);
   media.addEventListener('durationchange', updateTime);
@@ -633,12 +766,24 @@
   media.addEventListener('error', () => {
     if (!current() || !media.error) return;
     intendPlay = false;
-    notify('Media gagal diputar. Periksa file atau pilih media lain dari antrean.');
+    const notice = byId('media-notice');
+    const decodeFailure = media.error.code === 3 || media.error.code === 4;
+    notice.textContent = current().type === 'video' && decodeFailure
+      ? 'Video gagal diputar di perangkat ini. Coba versi MP4 H.264/AAC.'
+      : 'Media gagal diputar. Periksa file atau pilih media lain dari antrean.';
+    notice.hidden = false;
     updateTransport(); checkpoint();
   });
 
   document.addEventListener('keydown', event => {
-    if (event.target.closest('textarea, input, button, [contenteditable="true"]') || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.defaultPrevented || event.isComposing || byId('player-view').hidden || event.target.isContentEditable || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.target.closest('textarea, input, select, [role="tab"]')) return;
+    if (current() && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault();
+      skipSeconds(event.key === 'ArrowLeft' ? -1 : 1);
+      return;
+    }
+    if (event.target.closest('button')) return;
     if (event.code === 'Space' && current()) { event.preventDefault(); togglePlay(); revealControls(); }
   });
   if ('mediaSession' in navigator) {

@@ -28,6 +28,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -64,6 +65,7 @@ public final class MainActivity extends Activity {
         preferences = getSharedPreferences("library", Context.MODE_PRIVATE);
         library = new MediaLibrary(getContentResolver());
         lyrics = new LyricsStore(getFilesDir(), preferences);
+        scans.execute(this::finishRemovedGrants);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         int background = Color.rgb(12, 14, 23);
         getWindow().setStatusBarColor(background);
@@ -243,10 +245,67 @@ public final class MainActivity extends Activity {
                 }
             });
         }
+        @JavascriptInterface public void removeFolder(int request, String id) {
+            if (closed) return;
+            scans.execute(() -> {
+                try {
+                    reply(request, forgetFolder(id), null);
+                } catch (IOException | JSONException | RuntimeException error) {
+                    reply(request, null, "Folder belum dapat dihapus dari koleksi.");
+                }
+            });
+        }
     }
 
     private FolderCatalog catalog() throws JSONException {
         return new FolderCatalog(preferences.getString("folders", "[]"), preferences.getString("folder", null));
+    }
+
+    private JSONObject forgetFolder(String id) throws IOException, JSONException {
+        String savedFolders = preferences.getString("folders", null);
+        String savedActive = preferences.getString("folder", null);
+        FolderCatalog catalog = new FolderCatalog(savedFolders == null ? "[]" : savedFolders, savedActive);
+        String address = catalog.uriForId(id);
+        boolean wasPlaying = active != null && active.info.getString("id").equals(id);
+        boolean wasSelected = address != null && address.equals(savedActive);
+        if (address != null) {
+            catalog.forget(address);
+            Set<String> priorReleases = preferences.getStringSet("removedGrants", Collections.emptySet());
+            Set<String> pending = new HashSet<>(priorReleases);
+            pending.add(address);
+            SharedPreferences.Editor write = preferences.edit().putString("folders", catalog.serialize())
+                    .putStringSet("removedGrants", pending);
+            if (wasSelected) write.remove("folder");
+            if (!write.commit()) {
+                // SharedPreferences can update its in-memory map even when the disk write fails.
+                preferences.edit().putString("folders", savedFolders).putString("folder", savedActive)
+                        .putStringSet("removedGrants", priorReleases).commit();
+                throw new IOException("Koleksi belum tersimpan.");
+            }
+            if (wasPlaying) active = null;
+            finishRemovedGrants();
+        }
+        return new JSONObject().put("removed", address != null).put("activeRemoved", address != null && (wasSelected || wasPlaying));
+    }
+
+    private void finishRemovedGrants() {
+        Set<String> pending = preferences.getStringSet("removedGrants", Collections.emptySet());
+        if (pending.isEmpty()) return;
+        try {
+            FolderCatalog current = catalog();
+            Set<String> remaining = new HashSet<>(pending);
+            for (String address : pending) {
+                try {
+                    if (!current.contains(address)) release(Uri.parse(address));
+                    remaining.remove(address);
+                } catch (RuntimeException unavailable) {
+                    // Retry this specific grant after the next catalog change or restart.
+                }
+            }
+            if (remaining.size() != pending.size()) preferences.edit().putStringSet("removedGrants", remaining).commit();
+        } catch (JSONException | IllegalArgumentException unreadable) {
+            // Keep the grants until catalog membership can be checked.
+        }
     }
 
     private void openLyricsPicker(int request, File snapshot) {

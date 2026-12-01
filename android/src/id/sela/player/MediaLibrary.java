@@ -151,6 +151,7 @@ final class MediaLibrary {
 
     private static String mediaType(String name, String declared) {
         String ext = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        if ("mp3".equals(ext)) return "audio/mpeg";
         String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
         if (mime != null && (mime.startsWith("video/") || mime.startsWith("audio/"))) return mime;
         switch (ext) {

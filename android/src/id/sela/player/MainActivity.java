@@ -2,6 +2,7 @@ package id.sela.player;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -39,6 +40,7 @@ public final class MainActivity extends Activity {
     private static final int PICK_FOLDER = 19;
     private static final int EXPORT_LYRICS = 20;
     private static final int IMPORT_LYRICS = 21;
+    private static final int VLC_PLAYBACK = 22;
     private static final int READ = Intent.FLAG_GRANT_READ_URI_PERMISSION;
     private final ExecutorService scans = Executors.newSingleThreadExecutor();
     private SharedPreferences preferences;
@@ -48,9 +50,11 @@ public final class MainActivity extends Activity {
     private LocalServer local;
     private FrameLayout frame;
     private WebView web;
+    private CodecPlayer codec;
     private int picker = -1;
     private boolean activateSelection = true;
     private File pendingExport;
+    private String externalTrackId;
     private View fullScreen;
     private WebChromeClient.CustomViewCallback fullScreenCallback;
     private volatile boolean closed;
@@ -61,6 +65,7 @@ public final class MainActivity extends Activity {
             activateSelection = saved.getBoolean("activateSelection", true);
             String name = saved.getString("exportFile");
             if (name != null && name.matches("lirik-[a-zA-Z0-9-]+\\.json")) pendingExport = new File(getCacheDir(), name);
+            externalTrackId = saved.getString("externalTrackId");
         }
         preferences = getSharedPreferences("library", Context.MODE_PRIVATE);
         library = new MediaLibrary(getContentResolver());
@@ -107,12 +112,14 @@ public final class MainActivity extends Activity {
                 fullScreenCallback = callback;
                 frame.addView(view, -1, -1);
                 web.setVisibility(View.GONE);
+                if (codec != null) codec.bringToFront();
                 getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
                         | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
             }
             @Override public void onHideCustomView() { leaveFullScreen(); }
         });
         frame.addView(web, -1, -1);
+        codec = new CodecPlayer(this, frame, web, local.base());
         setContentView(frame);
         web.loadUrl(local.base() + "index.html");
     }
@@ -255,6 +262,47 @@ public final class MainActivity extends Activity {
                 }
             });
         }
+        @JavascriptInterface public void codecOpen(int request, String id, double position, boolean autoplay) {
+            runOnUiThread(() -> {
+                MediaLibrary.Folder selected = active;
+                boolean known = selected != null && selected.entries.containsKey(id);
+                reply(request, known && codec != null && codec.open(id, position, autoplay),
+                        known ? null : "Media tidak ada di folder aktif.");
+            });
+        }
+        @JavascriptInterface public void codecCommand(int request, String action, double value) {
+            runOnUiThread(() -> reply(request, codec != null && codec.command(action, value), null));
+        }
+        @JavascriptInterface public void codecBounds(double x, double y, double width, double height) {
+            runOnUiThread(() -> { if (codec != null && !closed) codec.setBounds(x, y, width, height); });
+        }
+        @JavascriptInterface public void openInVlc(int request, String id, double positionSeconds) {
+            runOnUiThread(() -> {
+                MediaLibrary.Folder selected = active;
+                Uri uri = selected == null ? null : selected.documentUris.get(id);
+                LocalServer.Entry entry = selected == null ? null : selected.entries.get(id);
+                if (uri == null || entry == null || !entry.mime.startsWith("video/")) {
+                    reply(request, null, "Video tidak ada di folder aktif.");
+                    return;
+                }
+                Intent intent = new Intent(Intent.ACTION_VIEW);
+                intent.setPackage("org.videolan.vlc");
+                intent.setDataAndType(uri, entry.mime);
+                intent.setClipData(ClipData.newRawUri("ListPlayer video", uri));
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                intent.putExtra("position", Double.isFinite(positionSeconds)
+                        ? Math.max(0L, Math.round(positionSeconds * 1000)) : 0L);
+                try {
+                    externalTrackId = id;
+                    startActivityForResult(intent, VLC_PLAYBACK);
+                    if (codec != null) codec.close();
+                    reply(request, true, null);
+                } catch (RuntimeException unavailable) {
+                    externalTrackId = null;
+                    reply(request, null, "VLC untuk Android belum terpasang atau video tidak dapat dibuka.");
+                }
+            });
+        }
     }
 
     private FolderCatalog catalog() throws JSONException {
@@ -343,11 +391,26 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean("activateSelection", activateSelection);
         if (pendingExport != null) state.putString("exportFile", pendingExport.getName());
+        if (externalTrackId != null) state.putString("externalTrackId", externalTrackId);
         super.onSaveInstanceState(state);
     }
 
     @Override protected void onActivityResult(int which, int result, Intent data) {
         super.onActivityResult(which, result, data);
+        if (which == VLC_PLAYBACK) {
+            String id = externalTrackId;
+            externalTrackId = null;
+            if (id != null && data != null && data.hasExtra("extra_position")) {
+                long millis = data.getLongExtra("extra_position", -1L);
+                if (millis >= 0) {
+                    try {
+                        JSONObject payload = new JSONObject().put("trackId", id).put("currentTime", millis / 1000.0);
+                        web.evaluateJavascript("window.listPlayerExternalResult(" + payload + ")", null);
+                    } catch (JSONException ignored) { }
+                }
+            }
+            return;
+        }
         if (which != PICK_FOLDER && which != IMPORT_LYRICS && which != EXPORT_LYRICS) return;
         int request = picker;
         picker = -1;
@@ -461,6 +524,7 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         closed = true;
         scans.shutdownNow();
+        if (codec != null) { codec.destroy(); codec = null; }
         if (web != null) {
             web.removeJavascriptInterface("AndroidBridge");
             ((ViewGroup) web.getParent()).removeView(web);

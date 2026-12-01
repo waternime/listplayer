@@ -31,6 +31,20 @@
     listFolders: () => requestNative('listFolders'),
     openFolder: folderId => requestNative('openFolder', folderId),
     removeFolder: folderId => requestNative('removeFolder', folderId),
+    openInVlc: (trackId, positionSeconds) => requestNative('openInVlc', trackId, Number(positionSeconds) || 0),
+    codecPlayer: Object.freeze({
+      open: async (trackId, positionSeconds, autoplay) => {
+        if (!await requestNative('codecOpen', trackId, Number(positionSeconds) || 0, Boolean(autoplay))) {
+          throw new Error('Decoder tambahan tidak tersedia.');
+        }
+      },
+      command: async (action, value = 0) => {
+        if (!await requestNative('codecCommand', action, Number(value) || 0)) {
+          throw new Error('Decoder tambahan tidak dapat dikendalikan.');
+        }
+      },
+      setBounds: async rect => AndroidBridge.codecBounds(rect.x, rect.y, rect.width, rect.height),
+    }),
     getLyricsInfo: async () => ({ location: 'Penyimpanan pribadi ListPlayer / Lirik / lirik.json', canReveal: false }),
     exportLyrics: lyrics => requestNative('exportLyrics', JSON.stringify(lyrics)),
     importLyrics: () => requestNative('importLyrics'),

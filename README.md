@@ -7,7 +7,7 @@ Pemutar video dan musik lokal untuk Android dan Windows. Pilih folder media seka
 Paket Android dan Windows tersedia di bagian **Assets** pada [rilis terbaru ListPlayer](https://github.com/waternime/listplayer/releases/latest).
 
 - **Android 8 ke atas** — buka halaman rilis di browser HP, ketuk `ListPlayer-Android.apk`, lalu buka unduhan dan pilih **Instal**. Jika Android meminta izin pemasangan, izinkan untuk browser atau pengelola file yang sedang digunakan.
-- **Windows x64** — unduh `ListPlayer-Windows-x64.zip`, ekstrak seluruh ZIP ke folder yang dapat kamu tulis, lalu buka `ListPlayer.exe`. Dalam proyek lokal, versi 1.3 dapat dijalankan dari `dist/ListPlayer-1.3/ListPlayer.exe`.
+- **Windows x64** — unduh `ListPlayer-Windows-x64.zip`, ekstrak seluruh ZIP ke folder yang dapat kamu tulis, lalu buka `ListPlayer.exe`. Dalam proyek lokal, versi 1.4 dapat dijalankan dari `dist/ListPlayer-1.4/ListPlayer.exe`.
 
 ## Koleksi dan pemutar
 
@@ -20,7 +20,9 @@ Panah kiri dan kanan pada keyboard melompat mundur atau maju 10 detik. Saat meny
 
 File MP3 dapat langsung diputar di Android dan Windows dengan tombol jeda, volume, antrean, dan lirik yang sama. Untuk menghemat penyimpanan HP, tambahkan folder berisi file audio yang kamu miliki. Memutar suara dari file video tetap memakai ukuran berkas video itu.
 
-MP4 dan MKV merupakan wadah media yang dapat berisi codec berbeda. Jika gambar tidak dapat dibaca, pemutar menampilkan pesan di layar. Salinan MP4 berisi video H.264 dan audio AAC biasanya lebih mudah diputar di kedua platform.
+MP4 dan MKV dapat berisi codec yang berbeda. Jika gambar tidak dapat dibaca pemutar bawaan, ListPlayer mencoba decoder tambahan secara otomatis. Di Android, APK memakai LibVLC untuk memutar berkas asli di dalam aplikasi. Di Windows, aplikasi memakai FFmpeg dan FFprobe yang tersedia di komputer untuk menyalurkan gambar sementara ke pemutar; salinan video baru tidak disimpan. Jika FFmpeg tidak tersedia, tombol **Buka dengan VLC** dapat membuka berkas di VLC yang terpasang.
+
+Untuk fitur Windows tersebut, pasang FFmpeg serta FFprobe di `PATH`, atau atur variabel lingkungan `LISTPLAYER_FFMPEG` ke lokasi `ffmpeg.exe` (dengan `ffprobe.exe` di folder yang sama). Pada komputer ini keduanya sudah tersedia di `D:\Programmer\Downloader`. Pemutaran sementara dapat memakai GPU jika didukung; kecepatan dan resolusi bergantung pada perangkat. Tombol VLC membuka jendela terpisah sehingga kontrol serta lirik ListPlayer tidak tampil selama menonton di VLC.
 
 Setiap folder mengingat file terakhir, posisi putar, dan status putar atau jeda. Jika drive sedang dilepas, sambungkan kembali dan buka folder dari Koleksi untuk melanjutkan. Dukungan codec mengikuti perangkat.
 
@@ -61,7 +63,7 @@ Jalankan dari direktori proyek menggunakan PowerShell.
 .\desktop\build.ps1
 ```
 
-Build Android menggunakan JDK 17+, Android SDK Platform 36, dan Build Tools 35+. Lokasi dapat diberikan melalui `-JdkRoot`, `-SdkRoot`, dan `-BuildTools`. Build Windows memakai runtime Electron x64 dan memeriksa checksum alat yang diunduh. Kedua paket dihasilkan di `dist/`.
+Build Android menggunakan JDK 17+, Android SDK Platform 36, dan Build Tools 35+. Lokasi dapat diberikan melalui `-JdkRoot`, `-SdkRoot`, dan `-BuildTools`. Skrip mengambil LibVLC 3.7.8 dari Maven Central dan memeriksa SHA-256; pustaka bisa diganti dengan versi yang sesuai ketika membangun ulang. Build Windows memakai runtime Electron x64 dan memeriksa checksum alat yang diunduh. Kedua paket dihasilkan di `dist/`.
 
 ## Lisensi
 

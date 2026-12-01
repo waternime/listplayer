@@ -49,7 +49,7 @@ try {
     foreach ($notice in @('LICENSE','THIRD_PARTY_NOTICES.md')) {
         Copy-Item -LiteralPath (Join-Path $project $notice) -Destination $target
     }
-    foreach ($file in @('main.cjs','library.cjs','preload.cjs','lyrics.cjs','portable-data.cjs','package.json','listplayer.ico')) {
+    foreach ($file in @('main.cjs','library.cjs','preload.cjs','lyrics.cjs','portable-data.cjs','codec-fallback.cjs','package.json','listplayer.ico')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $target
     }
     # A fresh distribution contains only shipped player assets, never a personal library or Data folder.

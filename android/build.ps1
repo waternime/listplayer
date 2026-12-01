@@ -43,29 +43,71 @@ $keystore = Join-Path $signDir 'sela.p12'
 $passwordFile = Join-Path $signDir 'keystore-password.txt'
 $dist = Join-Path $project 'dist'
 $apk = Join-Path $dist 'ListPlayer-Android.apk'
+$codecVersion = '3.7.8'
+$codecHash = 'ee3392ee90b8dc36bee683191aed1c77a250e8329b8688630d05f8f9486ed726'
+$codecCache = Join-Path $env:LOCALAPPDATA 'ListPlayerBuild'
+$codecArchive = Join-Path $codecCache "libvlc-all-$codecVersion.aar"
+
+if (!(Test-Path -LiteralPath $codecArchive) -or (Get-FileHash -LiteralPath $codecArchive).Hash -ne $codecHash) {
+    New-Item -ItemType Directory -Force $codecCache | Out-Null
+    $download = "$codecArchive.$([guid]::NewGuid()).part"
+    try {
+        curl.exe --fail --location --retry 3 --silent --show-error "https://repo.maven.apache.org/maven2/org/videolan/android/libvlc-all/$codecVersion/libvlc-all-$codecVersion.aar" --output $download
+        if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $download).Hash -ne $codecHash) {
+            throw 'LibVLC download failed checksum verification.'
+        }
+        Move-Item -LiteralPath $download -Destination $codecArchive -Force
+    } finally {
+        if (Test-Path -LiteralPath $download) { Remove-Item -LiteralPath $download -Force }
+    }
+}
 
 try {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
     New-Item -ItemType Directory -Force "$build\assets", "$build\classes", "$build\dex", $dist, $signDir | Out-Null
+    $codecZip = [System.IO.Compression.ZipFile]::OpenRead($codecArchive)
+    try {
+        $codecClasses = Join-Path $build 'libvlc-classes.jar'
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($codecZip.GetEntry('classes.jar'), $codecClasses)
+        foreach ($abi in @('arm64-v8a','armeabi-v7a')) {
+            foreach ($name in @('libc++_shared.so','libvlc.so','libvlcjni.so')) {
+                $member = $codecZip.GetEntry("jni/$abi/$name")
+                if ($null -eq $member) { throw "LibVLC is missing $abi/$name" }
+                $native = Join-Path $build "lib/$abi/$name"
+                New-Item -ItemType Directory -Force (Split-Path $native) | Out-Null
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($member, $native)
+            }
+        }
+    } finally { $codecZip.Dispose() }
     Copy-Item -Path "$project\web\*" -Destination "$build\assets" -Recurse
     Copy-Item -LiteralPath "$PSScriptRoot\host.js" -Destination "$build\assets\host.js" -Force
     New-Item -ItemType Directory -Force "$build\assets\licenses" | Out-Null
     Copy-Item -LiteralPath "$project\LICENSE" -Destination "$build\assets\licenses\LICENSE.txt"
     Copy-Item -LiteralPath "$project\THIRD_PARTY_NOTICES.md" -Destination "$build\assets\licenses\THIRD_PARTY_NOTICES.md"
+    Copy-Item -LiteralPath "$PSScriptRoot\LGPL-2.1.txt" -Destination "$build\assets\licenses\LGPL-2.1.txt"
 
     Invoke-Checked "$BuildTools\aapt2.exe" @('compile','--no-crunch','--dir',"$PSScriptRoot\res",'-o',"$build\resources.zip")
     Invoke-Checked "$BuildTools\aapt2.exe" @('link','-o',"$build\unsigned.apk",'-I',$sdkJar,
         '--manifest',"$PSScriptRoot\AndroidManifest.xml",'-A',"$build\assets","$build\resources.zip")
     $sources = @(Get-ChildItem "$PSScriptRoot\src" -Filter '*.java' -Recurse | Select-Object -ExpandProperty FullName)
-    Invoke-Checked "$JdkRoot\bin\javac.exe" (@('--release','8','-encoding','UTF-8','-classpath',$sdkJar,
+    Invoke-Checked "$JdkRoot\bin\javac.exe" (@('--release','8','-encoding','UTF-8','-classpath',"$sdkJar;$codecClasses",
         '-d',"$build\classes") + $sources)
     Invoke-Checked "$JdkRoot\bin\jar.exe" @('cf',"$build\compiled.jar",'-C',"$build\classes",'.')
     Invoke-Checked $java @('-cp',"$BuildTools\lib\d8.jar",'com.android.tools.r8.D8','--release','--min-api','26',
-        '--lib',$sdkJar,'--output',"$build\dex","$build\compiled.jar")
+        '--lib',$sdkJar,'--output',"$build\dex","$build\compiled.jar",$codecClasses)
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [System.IO.Compression.ZipFile]::Open("$build\unsigned.apk", 'Update')
     try {
-        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-            $zip, "$build\dex\classes.dex", 'classes.dex', 'NoCompression') | Out-Null
+        foreach ($dex in @(Get-ChildItem -LiteralPath "$build\dex" -Filter 'classes*.dex')) {
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $zip, $dex.FullName, $dex.Name, 'NoCompression') | Out-Null
+        }
+        foreach ($abi in @('arm64-v8a','armeabi-v7a')) {
+            foreach ($name in @('libc++_shared.so','libvlc.so','libvlcjni.so')) {
+                [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                    $zip, "$build\lib\$abi\$name", "lib/$abi/$name", 'Optimal') | Out-Null
+            }
+        }
     } finally { $zip.Dispose() }
     Invoke-Checked "$BuildTools\zipalign.exe" @('-f','4',"$build\unsigned.apk","$build\aligned.apk")
 

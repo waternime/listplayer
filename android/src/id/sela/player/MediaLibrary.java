@@ -29,6 +29,7 @@ final class MediaLibrary {
     static final class Folder {
         final JSONObject info;
         final Map<String, LocalServer.Entry> entries = new HashMap<>();
+        final Map<String, Uri> documentUris = new HashMap<>();
         Folder(String id, String name) throws JSONException {
             info = new JSONObject().put("id", id).put("name", name);
         }
@@ -78,6 +79,7 @@ final class MediaLibrary {
                     long size = rows.isNull(3) ? -1 : rows.getLong(3);
                     if (size < 0) size = descriptorSize(uri);
                     folder.entries.put(trackId, new LocalServer.Entry(mime, size, () -> openDocument(uri)));
+                    folder.documentUris.put(trackId, uri);
                     JSONObject track = new JSONObject().put("id", trackId).put("name", name)
                             .put("relativePath", path).put("type", mime.startsWith("video/") ? "video" : "audio")
                             .put("url", base + "media/" + trackId);

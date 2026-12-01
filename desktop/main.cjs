@@ -5,6 +5,7 @@ const { pathToFileURL } = require('node:url');
 const { scan, serveMedia, isWithin, describeFolder, resolveLyricsTracks } = require('./library.cjs');
 const { LyricsStore, validateMap, readLyrics, writeLyrics } = require('./lyrics.cjs');
 const { portablePaths, initializePortableData, writeJson } = require('./portable-data.cjs');
+const codecFallback = require('./codec-fallback.cjs');
 
 app.setName('ListPlayer');
 // Keep the runtime profile and single-instance lock compatible with Sela.
@@ -82,6 +83,9 @@ async function handleRequest(request) {
   if (url.pathname.startsWith('/media/')) {
     return serveMedia(request, activeLibrary, url.pathname.slice('/media/'.length));
   }
+  if (url.pathname.startsWith('/transcode/')) {
+    return codecFallback.serve(request, activeLibrary, url.pathname.slice('/transcode/'.length), appDirectory);
+  }
   try {
     const relative = decodeURIComponent(url.pathname).slice(1);
     const file = path.resolve(webRoot, relative);
@@ -117,7 +121,10 @@ async function loadFolder(root, activate) {
   if (folder !== preferences.folder || folders !== preferences.folders) {
     store({ ...preferences, folder, folders }, folders !== preferences.folders);
   }
-  if (activate) activeLibrary = library;
+  if (activate) {
+    codecFallback.stop();
+    activeLibrary = library;
+  }
   return library.folder;
 }
 
@@ -142,7 +149,10 @@ function registerChannels() {
       folder: activeRemoved ? null : preferences.folder,
       folders: preferences.folders.filter(folder => folder !== root),
     }, true);
-    if (activeLibrary?.root === root) activeLibrary = null;
+    if (activeLibrary?.root === root) {
+      codecFallback.stop();
+      activeLibrary = null;
+    }
     return { removed: true, activeRemoved };
   }));
   trustedHandler('folder:pick', (activate = true) => queueFolder(async () => {
@@ -162,6 +172,9 @@ function registerChannels() {
       throw new Error('Folder terakhir tidak dapat dibaca. Sambungkan kembali penyimpanannya atau pilih folder lain.');
     }
   }));
+  trustedHandler('media:fallback', id => codecFallback.prepare(activeLibrary, id, appDirectory));
+  trustedHandler('media:stop-fallback', () => codecFallback.stop());
+  trustedHandler('media:open-vlc', (id, positionSeconds) => codecFallback.openInVlc(activeLibrary, id, positionSeconds));
   trustedHandler('lyrics:info', () => ({ location: lyrics.file, canReveal: true, warning: lyrics.warning || migrationWarning }));
   trustedHandler('lyrics:reveal', async () => {
     const folder = path.dirname(lyrics.file);
@@ -243,6 +256,7 @@ function openPlayer() {
     event.preventDefault();
     if (closing) return;
     closing = true;
+    codecFallback.stop();
     const closingWindow = window;
     const flush = closingWindow.webContents.executeJavaScript(`(async () => {
       const writes = [];
@@ -290,6 +304,7 @@ if (!app.requestSingleInstanceLock()) {
     console.error('Versi pemutar yang aktif belum dapat dicatat.', error.message);
   }
   app.once('will-quit', () => {
+    codecFallback.stop();
     try { fs.rmSync(instanceFile, { force: true }); } catch { /* A stale PID is ignored on the next launch. */ }
   });
   app.on('second-instance', () => {

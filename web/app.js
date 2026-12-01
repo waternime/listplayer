@@ -4,7 +4,37 @@
   const byId = id => document.getElementById(id);
   const host = window.listPlayerHost;
   const lyricStore = window.WaternimeLyrics;
-  const media = byId('media');
+  const mediaElement = byId('media');
+  const native = { active: false, trackId: null, currentTime: 0, duration: NaN,
+    paused: true, ended: false, videoWidth: 0, videoHeight: 0, readyState: 0, error: null };
+  const media = new Proxy(mediaElement, {
+    get(target, property) {
+      if (native.active) {
+        if (property === 'play') return () => host.codecPlayer.command('play');
+        if (property === 'pause') return () => { host.codecPlayer.command('pause').catch(() => {}); };
+        if (property === 'load') return () => {};
+        if (property === 'currentSrc') return target.src;
+        if (property in native) return native[property];
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+    set(target, property, value) {
+      if (native.active) {
+        if (property === 'currentTime') {
+          native.currentTime = value;
+          host.codecPlayer.command('seek', value).catch(() => {});
+          return true;
+        }
+        if (property === 'volume' || property === 'muted') {
+          Reflect.set(target, property, value, target);
+          host.codecPlayer.command('volume', target.muted ? 0 : target.volume).catch(() => {});
+          return true;
+        }
+      }
+      return Reflect.set(target, property, value, target);
+    },
+  });
   const pickerButtons = document.querySelectorAll('[data-action="folder"]');
   const stage = byId('stage');
   const controls = byId('video-controls');
@@ -34,6 +64,9 @@
   let lastTap = null;
   let seekFeedbackTimeout;
   let saveQueue = Promise.resolve();
+  let compatibilityPending = false;
+  let compatibilityFailedTrack = null;
+  let stream = null;
   const drafts = new Map();
 
   const current = () => tracks[index];
@@ -41,6 +74,105 @@
   const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
   const objectMap = value => Object.assign(Object.create(null),
     value && typeof value === 'object' && !Array.isArray(value) ? value : {});
+
+  const playbackTime = () => stream ? stream.offset + (Number.isFinite(media.currentTime) ? media.currentTime : 0) : media.currentTime;
+  const playbackDuration = () => stream ? stream.duration : media.duration;
+
+  function syncNativeBounds() {
+    if (!native.active || !host.codecPlayer) return;
+    const rect = stage.getBoundingClientRect();
+    const bar = controls.getBoundingClientRect();
+    const visible = !byId('player-view').hidden;
+    host.codecPlayer.setBounds(visible ? {
+      x: rect.left, y: rect.top, width: rect.width, height: Math.max(0, bar.top - rect.top),
+    } : { x: 0, y: 0, width: 0, height: 0 }).catch(() => {});
+  }
+
+  function closeCompatibility() {
+    const hadStream = Boolean(stream);
+    compatibilityPending = false;
+    stream = null;
+    if (native.active) {
+      native.active = false;
+      native.trackId = null;
+      host.codecPlayer.command('close').catch(() => {});
+    }
+    mediaElement.style.visibility = '';
+    if (hadStream) host.stopFallback?.().catch(() => {});
+  }
+
+  function seekTo(position) {
+    const duration = playbackDuration();
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    const target = clamp(position, 0, Math.max(0, duration - 0.05));
+    pendingPosition = null;
+    if (stream) {
+      const shouldPlay = intendPlay && !media.paused;
+      stream.offset = target;
+      mediaElement.pause();
+      mediaElement.src = stream.url + '?start=' + target;
+      mediaElement.load();
+      if (shouldPlay) play();
+    } else media.currentTime = target;
+    updateTime();
+  }
+
+  async function startCompatibility() {
+    const track = current();
+    if (!track || track.type !== 'video' || compatibilityPending || compatibilityFailedTrack === track.id || stream || native.active ||
+        (!host.prepareFallback && !host.codecPlayer)) return false;
+    const generation = playbackGeneration;
+    const at = pendingPosition ?? (Number.isFinite(mediaElement.currentTime) ? mediaElement.currentTime : 0);
+    const shouldPlay = intendPlay;
+    compatibilityPending = true;
+    const notice = byId('media-notice');
+    notice.hidden = false;
+    notice.textContent = 'Menyiapkan pemutar untuk video ini…';
+    byId('vlc-fallback').hidden = true;
+    try {
+      mediaElement.pause();
+      if (host.codecPlayer) {
+        if (generation !== playbackGeneration) return true;
+        native.active = true;
+        native.trackId = track.id;
+        native.currentTime = at;
+        native.paused = !shouldPlay;
+        native.readyState = 0;
+        native.error = null;
+        pendingPosition = null;
+        mediaElement.style.visibility = 'hidden';
+        syncNativeBounds();
+        await host.codecPlayer.open(track.id, at, shouldPlay);
+        if (generation !== playbackGeneration) return true;
+        host.codecPlayer.command('volume', state.muted ? 0 : state.volume).catch(() => {});
+        intendPlay = shouldPlay;
+      } else {
+        const prepared = await host.prepareFallback(track.id);
+        if (generation !== playbackGeneration) return true;
+        if (!prepared?.url || !Number.isFinite(prepared.duration)) throw new Error('Aliran video tidak tersedia.');
+        stream = { url: prepared.url, duration: prepared.duration, offset: at };
+        pendingPosition = null;
+        mediaElement.pause();
+        mediaElement.src = prepared.url + '?start=' + at;
+        mediaElement.load();
+        intendPlay = shouldPlay;
+        if (shouldPlay) play();
+      }
+      notice.hidden = true;
+      notice.textContent = '';
+      updateTransport();
+      return true;
+    } catch {
+      if (generation === playbackGeneration) {
+        closeCompatibility();
+        compatibilityFailedTrack = track.id;
+        notice.textContent = 'Video ini belum bisa dibaca. Periksa pemutar codec tambahan atau buka berkas dengan VLC.';
+        notice.hidden = false;
+        byId('vlc-fallback').hidden = !host.openInVlc;
+      }
+      return false;
+    } finally { compatibilityPending = false; }
+  }
 
   function notify(message) {
     clearTimeout(statusTimeout);
@@ -70,7 +202,7 @@
 
   function rememberPosition() {
     if (!current() || !folder) return;
-    const position = pendingPosition ?? (Number.isFinite(media.currentTime) ? media.currentTime : 0);
+    const position = pendingPosition ?? (Number.isFinite(playbackTime()) ? playbackTime() : 0);
     state.sessions[folderKey()] = { trackId: current().id, position, playing: intendPlay };
   }
 
@@ -103,8 +235,8 @@
   }
 
   function updateTime() {
-    const duration = Number.isFinite(media.duration) && current() ? media.duration : 0;
-    const position = current() ? (pendingPosition ?? media.currentTime) || 0 : 0;
+    const duration = Number.isFinite(playbackDuration()) && current() ? playbackDuration() : 0;
+    const position = current() ? (pendingPosition ?? playbackTime()) || 0 : 0;
     byId('current-time').textContent = displayTime(position);
     byId('duration').textContent = displayTime(duration);
     setRange('seek', position, duration);
@@ -275,6 +407,7 @@
     byId('audio-title').textContent = isAudio ? model.title : '';
     byId('media-notice').hidden = true;
     byId('media-notice').textContent = '';
+    byId('vlc-fallback').hidden = true;
     media.hidden = !isVideo;
     byId('stage-cover').hidden = Boolean(isVideo);
     byId('empty-prompt').hidden = Boolean(track);
@@ -348,6 +481,8 @@
     clearGesture();
     leaveEditor();
     playbackGeneration++;
+    closeCompatibility();
+    compatibilityFailedTrack = null;
     media.pause();
     index = newIndex;
     pendingPosition = current() && position > 0 ? position : null;
@@ -460,6 +595,7 @@
       else nav.removeAttribute('aria-current');
     }
     if (view === 'player') revealControls();
+    syncNativeBounds();
   }
 
   function showTab(tab) {
@@ -485,11 +621,8 @@
   }
 
   function skipSeconds(direction) {
-    if (!current() || !Number.isFinite(media.duration) || media.duration <= 0) return;
-    pendingPosition = null;
-    // Seeking just inside the last frame keeps a paused track from advancing the queue.
-    media.currentTime = clamp(media.currentTime + 10 * direction, 0, Math.max(0, media.duration - 0.05));
-    updateTime();
+    if (!current() || !Number.isFinite(playbackDuration()) || playbackDuration() <= 0) return;
+    seekTo(playbackTime() + 10 * direction);
     revealControls();
     const feedback = byId('seek-feedback');
     feedback.dataset.side = direction < 0 ? 'left' : 'right';
@@ -517,7 +650,7 @@
 
   function previous() {
     if (index > 0) selectTrack(index - 1, 0, true);
-    else if (current()) { pendingPosition = null; media.currentTime = 0; checkpoint(); }
+    else if (current()) { seekTo(0); checkpoint(); }
   }
 
   function next() {
@@ -568,7 +701,7 @@
     }
   });
   stage.addEventListener('pointerdown', event => {
-    const surface = event.target === media || event.target === byId('stage-cover');
+    const surface = event.target === mediaElement || event.target === byId('stage-cover');
     touchOnSurface = event.pointerType === 'touch' && surface;
     if (current() && touchOnSurface && event.isPrimary) {
       tapStart = { id: event.pointerId, time: event.timeStamp, x: event.clientX, y: event.clientY };
@@ -604,24 +737,37 @@
   controls.addEventListener('focusin', revealControls);
   controls.addEventListener('focusout', revealControls);
   stage.addEventListener('click', event => {
-    if (event.target !== media && event.target !== byId('stage-cover')) return;
+    if (event.target !== mediaElement && event.target !== byId('stage-cover')) return;
     if (!touchOnSurface && event.pointerType !== 'touch' && !event.sourceCapabilities?.firesTouchEvents) togglePlay();
     revealControls();
   });
   byId('stage-expand').addEventListener('click', fullscreen);
+  byId('vlc-fallback').addEventListener('click', async () => {
+    if (!current() || !host.openInVlc) return;
+    try {
+      await checkpoint();
+      media.pause();
+      await host.openInVlc(current().id, Math.max(0, playbackTime() || 0));
+      notify('Video dibuka di VLC.');
+    } catch { notify('VLC belum dapat membuka video ini.'); }
+  });
   document.addEventListener('fullscreenchange', () => {
     const label = document.fullscreenElement ? 'Keluar dari layar penuh' : 'Layar penuh';
     byId('stage-expand').setAttribute('aria-label', label);
     byId('stage-expand').title = label;
     revealControls();
+    syncNativeBounds();
   });
   byId('seek').addEventListener('input', event => {
-    if (!Number.isFinite(media.duration)) return;
-    pendingPosition = null;
-    media.currentTime = clamp(Number(event.target.value), 0, media.duration);
-    updateTime();
+    if (stream) {
+      pendingPosition = Number(event.target.value);
+      updateTime();
+    } else seekTo(Number(event.target.value));
   });
-  byId('seek').addEventListener('change', checkpoint);
+  byId('seek').addEventListener('change', () => {
+    if (stream && pendingPosition !== null) seekTo(pendingPosition);
+    checkpoint();
+  });
   byId('volume').addEventListener('input', event => {
     state.volume = clamp(Number(event.target.value), 0, 1);
     state.muted = false;
@@ -725,10 +871,51 @@
   byId('lyrics-export').addEventListener('click', () => transferLyrics(false));
   byId('lyrics-import').addEventListener('click', () => transferLyrics(true));
 
+  window.listPlayerCodecEvent = event => {
+    if (!native.active || event?.trackId !== native.trackId || current()?.id !== native.trackId) return;
+    if (event.type === 'seek') { skipSeconds(event.direction < 0 ? -1 : 1); return; }
+    if (event.type === 'reveal') { revealControls(); return; }
+    if (event.type === 'error') {
+      native.error = { code: 3 };
+      mediaElement.dispatchEvent(new Event('error'));
+      return;
+    }
+    if (event.type === 'ended') {
+      native.ended = true;
+      native.paused = true;
+      mediaElement.dispatchEvent(new Event('ended'));
+      return;
+    }
+    if (event.type !== 'state') return;
+    const wasReady = native.readyState >= 2;
+    const wasPaused = native.paused;
+    native.currentTime = Math.max(0, Number(event.currentTime) || 0);
+    native.duration = Number(event.duration) > 0 ? Number(event.duration) : native.duration;
+    native.paused = event.paused === true;
+    native.ended = false;
+    native.videoWidth = Number(event.videoWidth) || 0;
+    native.videoHeight = Number(event.videoHeight) || 0;
+    native.readyState = native.videoWidth > 0 && native.videoHeight > 0 ? 2 : 0;
+    if (!wasReady && native.readyState >= 2) {
+      mediaElement.dispatchEvent(new Event('loadedmetadata'));
+      mediaElement.dispatchEvent(new Event('loadeddata'));
+      mediaElement.dispatchEvent(new Event('resize'));
+    }
+    if (wasPaused !== native.paused) mediaElement.dispatchEvent(new Event(native.paused ? 'pause' : 'play'));
+    mediaElement.dispatchEvent(new Event('timeupdate'));
+  };
+  window.listPlayerExternalResult = event => {
+    if (event?.trackId !== current()?.id || !Number.isFinite(event.currentTime) || event.currentTime < 0) return;
+    intendPlay = false;
+    pendingPosition = event.currentTime;
+    updateTransport();
+    checkpoint();
+  };
+
   media.addEventListener('loadedmetadata', () => {
     if (!current() || media.currentSrc !== media.src) return;
-    if (pendingPosition !== null) {
-      const duration = media.duration;
+    if (pendingPosition !== null && !stream) {
+      const duration = playbackDuration();
       media.currentTime = Number.isFinite(duration) ? clamp(pendingPosition, 0, Math.max(0, duration - 0.1)) : pendingPosition;
       pendingPosition = null;
     }
@@ -736,15 +923,19 @@
     updateTransport();
   });
   function checkVideoPicture() {
-    if (current()?.type !== 'video' || media.currentSrc !== media.src || media.readyState < 2 || media.error) return;
+    if (current()?.type !== 'video' || compatibilityPending || compatibilityFailedTrack === current().id || native.active ||
+        media.currentSrc !== media.src || media.readyState < 2 || media.error) return;
     const notice = byId('media-notice');
     notice.hidden = media.videoWidth > 0 && media.videoHeight > 0;
-    notice.textContent = notice.hidden ? '' : 'Gambar video tidak dapat dibaca di perangkat ini. Coba versi MP4 H.264/AAC.';
+    notice.textContent = notice.hidden ? '' : stream
+      ? 'Aliran video tambahan belum dapat menampilkan gambar. Coba buka dengan VLC.'
+      : 'Gambar video belum terbaca. Menyiapkan pemutar tambahan…';
+    if (!notice.hidden && !stream) startCompatibility();
   }
   media.addEventListener('loadeddata', checkVideoPicture);
   media.addEventListener('resize', () => { fitControlsToPicture(); checkVideoPicture(); });
-  if (window.ResizeObserver) new ResizeObserver(fitControlsToPicture).observe(stage);
-  else window.addEventListener('resize', fitControlsToPicture);
+  if (window.ResizeObserver) new ResizeObserver(() => { fitControlsToPicture(); syncNativeBounds(); }).observe(stage);
+  else window.addEventListener('resize', () => { fitControlsToPicture(); syncNativeBounds(); });
   media.addEventListener('durationchange', updateTime);
   media.addEventListener('timeupdate', () => {
     updateTime();
@@ -765,13 +956,23 @@
   });
   media.addEventListener('error', () => {
     if (!current() || !media.error) return;
+    if (!native.active && !stream && !compatibilityPending && (media.error.code === 3 || media.error.code === 4) &&
+        current().type === 'video' && (host.codecPlayer || host.prepareFallback)) {
+      startCompatibility();
+      return;
+    }
     intendPlay = false;
     const notice = byId('media-notice');
     const decodeFailure = media.error.code === 3 || media.error.code === 4;
-    notice.textContent = current().type === 'video' && decodeFailure
-      ? 'Video gagal diputar di perangkat ini. Coba versi MP4 H.264/AAC.'
-      : 'Media gagal diputar. Periksa file atau pilih media lain dari antrean.';
+    notice.textContent = native.active
+      ? 'Decoder tambahan belum dapat memutar video ini. Coba buka dengan VLC.'
+      : stream
+        ? 'Aliran video tambahan terhenti. Coba buka dengan VLC.'
+        : current().type === 'video' && decodeFailure
+          ? 'Video belum dapat dibaca. Coba buka dengan VLC.'
+          : 'Media gagal diputar. Periksa file atau pilih media lain dari antrean.';
     notice.hidden = false;
+    byId('vlc-fallback').hidden = current().type !== 'video' || !host.openInVlc;
     updateTransport(); checkpoint();
   });
 

@@ -13,4 +13,7 @@ contextBridge.exposeInMainWorld('listPlayerHost', {
   exportLyrics: lyrics => ipcRenderer.invoke('lyrics:export', lyrics),
   importLyrics: () => ipcRenderer.invoke('lyrics:import'),
   resolveLyricsTracks: ids => ipcRenderer.invoke('lyrics:tracks', ids),
+  prepareFallback: id => ipcRenderer.invoke('media:fallback', id),
+  stopFallback: () => ipcRenderer.invoke('media:stop-fallback'),
+  openInVlc: (id, positionSeconds) => ipcRenderer.invoke('media:open-vlc', id, positionSeconds),
 });
